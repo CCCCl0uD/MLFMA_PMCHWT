@@ -10,12 +10,24 @@ MoM::MoM(
 	const RCSExportConfig& cfg, int selectMatrixSolver,
 	const std::vector<RWGBase>& rwgs,
 	const gaussPoints& gausspoint, const double E0, const EMSource& wave)
-	: rwgs(rwgs), gausspoint(gausspoint), E0(E0), wave(wave), integralEquType_(static_cast<int>(cfg.integralEqu)), matrixSolverType_(selectMatrixSolver)
+	: rwgs(rwgs), gausspoint(gausspoint), E0(E0), wave(wave), integralEquType_(static_cast<int>(cfg.integralEqu)), matrixSolverType_(selectMatrixSolver), cfieAlpha_(cfg.cfieAlpha)
 {
+	statistics_ = cfg.statistics;
+	Stats::ScopeTimer pipelineTimer(statistics_);
+	if (auto* record = Stats::record(statistics_)) {
+		record->solverIsGmres = matrixSolverType_ == 0;
+		record->ilutEnabled = cfg.useNearILUT;
+	}
+	const auto sampleMemory = [&] {
+		if (statistics_.owner)
+			Stats::observeMemory(statistics_, Stats::MemoryKind::AlgorithmEstimate,
+				computeMem(), Stats::MemoryBasis::LegacyPartialStorage);
+	};
 	row = static_cast<int>(rwgs.size());
 
 	if (integralEquType_ == 0) {
-		Zmartix::computeZ_pec_efie(rwgs, row, wave, gausspoint, Z_mom);
+		Zmartix::computeZ_pec_efie(rwgs, row, wave, gausspoint, Z_mom, true, statistics_);
+		sampleMemory();
 
 		//exportZ(cfg);
 
@@ -29,7 +41,8 @@ MoM::MoM(
 	}
 
 	if (integralEquType_ == 1) {
-		Zmartix::computeZ_pec_cfie(rwgs, row, wave, gausspoint, alpha, Z_mom);
+		Zmartix::computeZ_pec_cfie(rwgs, row, wave, gausspoint, cfieAlpha_, Z_mom, true, statistics_);
+		sampleMemory();
 
 		//exportZ(cfg);
 
@@ -43,7 +56,8 @@ MoM::MoM(
 	}
 
 	if (integralEquType_ == 2) {
-		Zmartix::computeZ_die_pmchwt(rwgs, row, wave, gausspoint, Z_mom);
+		Zmartix::computeZ_die_pmchwt(rwgs, row, wave, gausspoint, Z_mom, true, statistics_);
+		sampleMemory();
 
 		//exportZ(cfg);
 
@@ -55,6 +69,7 @@ MoM::MoM(
 			mom_Mono_Die_Pmchwt(cfg);
 		}
 	}
+	sampleMemory();
 }
 
 void MoM::exportZ(const RCSExportConfig& cfg) {
@@ -84,8 +99,11 @@ size_t MoM::computeMem() {
 
 void MoM::matrix_solver(
 	int n, std::complex<double> x[], std::complex<double> rhs[],
-	int itr_max, int mr, double tol_abs, double tol_rel)
+	int itr_max, int mr, double tol_abs, double tol_rel, Stats::Context statistics)
 {
+	const auto context = statistics.owner ? statistics : statistics_;
+	auto* stats = Stats::record(context);
+	Stats::RhsTimer rhsTimer(context);
 	auto ax = [this](int n, const std::complex<double>* x, std::complex<double>* w) {
 #pragma omp parallel for
 		for (int i = 0; i < n; ++i) {
@@ -101,7 +119,7 @@ void MoM::matrix_solver(
 	{
 	case 0:
 		std::cout << "Matrix solver: GMRES\n";
-		converged = MGMRES::mgmres(n, x, rhs, itr_max, mr, tol_abs, tol_rel, ax);
+		converged = MGMRES::mgmres(n, x, rhs, itr_max, mr, tol_abs, tol_rel, ax, true, stats ? &stats->gmres : nullptr, !context.owner);
 		if (!converged) {
 			std::cerr << "GMRES did not converge.\n";
 		}
@@ -117,6 +135,7 @@ void MoM::matrix_solver(
 		throw std::invalid_argument(
 			"Invalid matrixSolverType_ (must be 0 for GMRES or 1 for CGS)");
 	}
+	if (!converged) rhsTimer.fail();
 }
 
 void MoM::mom_Dual_Pec_Efie(const RCSExportConfig& cfg)
@@ -144,7 +163,7 @@ void MoM::mom_Dual_Pec_Cfie(const RCSExportConfig& cfg)
 {
 	auto computeV = [](MoM& solver, double kInc[3], double eInc[3], double hInc[3]) {
 		RHS::computeV_C(solver.rwgs, solver.gausspoint,
-			solver.wave.k1(), kInc, eInc, hInc, alpha, solver.Vm);
+			solver.wave.k1(), kInc, eInc, hInc, solver.cfieAlpha_, solver.Vm);
 		};
 	RCSUtils::computeDualStatic(*this, cfg, computeV);
 }
@@ -153,7 +172,7 @@ void MoM::mom_Mono_Pec_Cfie(const RCSExportConfig& cfg)
 {
 	auto computeV = [](MoM& solver, double kInc[3], double eInc[3], double hInc[3]) {
 		RHS::computeV_C(solver.rwgs, solver.gausspoint,
-			solver.wave.k1(), kInc, eInc, hInc, alpha, solver.Vm);
+			solver.wave.k1(), kInc, eInc, hInc, solver.cfieAlpha_, solver.Vm);
 		};
 	RCSUtils::computeMonoStatic(*this, cfg, computeV);
 }

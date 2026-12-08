@@ -16,6 +16,7 @@
 #include "ProcessFMM.h"
 #include "ProcessMLFMM.h"
 #include "RWGGenerator.h"
+#include "RunStatistics.h"
 
 class CalderonGramLU {
 public:
@@ -324,6 +325,7 @@ class CalderonV1 {
 
 	const CalderonGeometry& geo_;
 	const Cx kappa_;
+	Stats::Context statistics_;
 	OCTree tree_;
 	int rows_, span_;
 	Angles phi_, weights_;
@@ -367,9 +369,11 @@ class CalderonV1 {
 
 public:
 	CalderonV1(const CalderonGeometry& geo, const EMSource& wave,
-		const gaussPoints& gp, const std::string& nas)
+		const gaussPoints& gp, const std::string& nas, Stats::Context statistics = {})
 		: geo_(geo), kappa_(wave.k1()* Cx(1.0, -0.01)),
-		tree_(geo.fineRwgs, wave.wavelength(), nas),
+		statistics_(statistics.owner ? statistics.owner->child(statistics, Stats::ScopeKind::Shared,
+			"shared", "calderon_auxiliary") : Stats::Context{}),
+		tree_(geo.fineRwgs, wave.wavelength(), nas, statistics_),
 		bc_(geo.n), fineX_(geo.fineRwgs.size()), fineY_(geo.fineRwgs.size())
 	{
 		const int depth = tree_.maxLevel_;
@@ -384,11 +388,11 @@ public:
 			weights_, unusedWeights, phiWeights_, unusedPhiWeights,
 			theta, unusedTheta, phi_, unusedPhi, kp_, unusedKp);
 		AlgoMLFMM::computeTransferFactorMatrix(
-			transfer_, tree_.octreeNodesDRvec_, kp_, orders, depth, kappa_);
-		AlgoMLFMM::computeInterpolationMatrix(interp_, kp_, theta, phi_, depth);
+			transfer_, tree_.octreeNodesDRvec_, kp_, orders, depth, kappa_, statistics_);
+		AlgoMLFMM::computeInterpolationMatrix(interp_, kp_, theta, phi_, depth, statistics_);
 		const auto& leaves = levels[depth];
 		ProcessFMM::computeVsmi_Vfmj_Die(
-			source_, test_, leaves, kp_[0], kappa_, rows_, gp, 1.0, false);
+			source_, test_, leaves, kp_[0], kappa_, rows_, gp, 1.0, false, statistics_);
 
 		outgoing_.resize(span_);
 		incoming_.resize(span_);

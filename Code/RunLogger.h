@@ -11,6 +11,8 @@
 #include <mutex>
 #include <streambuf>
 #include <string>
+#include <string_view>
+#include "RunStatistics.h"
 
 class FilteredTeeBuf : public std::streambuf {
 public:
@@ -22,6 +24,14 @@ public:
 		if (!currentLine_.empty()) {
 			flushLineToLog();
 		}
+	}
+
+	bool finishPendingLine() {
+		if (currentLine_.empty() && !skipCurrentLine_) return false;
+		flushLineToLog();
+		currentLine_.clear();
+		skipCurrentLine_ = false;
+		return true;
 	}
 
 protected:
@@ -98,6 +108,8 @@ private:
 			return true;
 		}
 
+		if (t.rfind("ILUT: inner converged=", 0) == 0) return true;
+		if (t.rfind("Mono angle point ", 0) == 0 && contains(t, " completed:")) return true;
 		if (contains(t, "Matrix solver:")) return true;
 		if (contains(t, "MGMRES warning")) return true;
 		if (contains(t, "GMRES converged")) return true;
@@ -194,6 +206,36 @@ public:
 		return enabled_;
 	}
 
+	bool writeStatisticsBlock(std::string_view block) noexcept {
+		try {
+			if (coutBuf_) coutBuf_->finishPendingLine();
+			if (cerrBuf_) cerrBuf_->finishPendingLine();
+			std::cout.flush();
+			std::cerr.flush();
+			auto* console = enabled_ ? oldCoutBuf_ : std::cout.rdbuf();
+			const auto length = static_cast<std::streamsize>(block.size());
+			std::lock_guard<std::mutex> lock(logMutex_);
+			bool written = true;
+			if (console) {
+				written = console->sputc('\n') != std::char_traits<char>::eof();
+				written = console->sputn(block.data(), length) == length && written;
+				if (block.empty() || block.back() != '\n')
+					written = console->sputc('\n') != std::char_traits<char>::eof() && written;
+				written = console->pubsync() == 0 && written;
+			}
+			if (enabled_) {
+				logFile_ << '\n' << block;
+				if (block.empty() || block.back() != '\n') logFile_ << '\n';
+				logFile_.flush();
+				written = static_cast<bool>(logFile_) && written;
+			}
+			return written;
+		}
+		catch (...) {
+			return false;
+		}
+	}
+
 private:
 	std::string logFilePath_;
 	std::ofstream logFile_;
@@ -204,5 +246,27 @@ private:
 	FilteredTeeBuf* cerrBuf_ = nullptr;
 	bool enabled_ = false;
 };
+
+inline bool writeFinalStatistics(ScopedRunLogger& logger, Stats::RunStatistics& statistics) noexcept {
+	if (!statistics.claimReport()) return true;
+	const auto warnWriteFailure = []() noexcept {
+		try { std::cerr << "Warning: statistics output is incomplete.\n"; }
+		catch (...) {}
+	};
+	try {
+		const bool written = logger.writeStatisticsBlock(statistics.formatReport());
+		if (!written) {
+			statistics.markIncomplete();
+			warnWriteFailure();
+		}
+		return written;
+	}
+	catch (...) {
+		statistics.markIncomplete();
+		const bool written = logger.writeStatisticsBlock("Run    : statistics=incomplete\n");
+		if (!written) warnWriteFailure();
+		return written;
+	}
+}
 
 #endif // RUNLOGGER_H

@@ -17,6 +17,7 @@
 
 #include "OverloadAlgo.h"
 #include "OCTree.h"
+#include "RunStatistics.h"
 #include "Bessel.h"
 #include "EMSource.h"
 
@@ -197,8 +198,9 @@ namespace AlgoMLFMM {
 		const std::vector<std::vector<OCTree::nodePoint>>& octreeNodesDRvec,
 		const std::vector<std::vector<kp_Point>>& kp_lvl,
 		const std::vector<int>& L_lvl,
-		int maxLevel_, std::complex<double> k_wavenumber)
+		int maxLevel_, std::complex<double> k_wavenumber, Stats::Context statistics = {})
 	{
+		Stats::ScopedStageTimer statisticsTimer(statistics, Stats::Stage::TransferBuild);
 		auto t_start = std::chrono::high_resolution_clock::now();
 
 		if (maxLevel_ < 2) {
@@ -293,10 +295,13 @@ namespace AlgoMLFMM {
 			std::cout << "Info: Level " << level + 2
 				<< " transfer factor done, kp points: " << kps << ", L = " << L_ << " (AlgoMLFMM.h)" << std::endl;
 		}
-		auto t_end = std::chrono::high_resolution_clock::now();
-		auto t_elapsed = std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start);
-		std::cout << "Info: Transfer factor matrix done, elapsed: "
-			<< t_elapsed.count() / 1000.0 << " ms (AlgoMLFMM.h)\n" << std::endl;
+		statisticsTimer.stop();
+		if (!statistics.owner) {
+			auto t_end = std::chrono::high_resolution_clock::now();
+			auto t_elapsed = std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start);
+			std::cout << "Info: Transfer factor matrix done, elapsed: "
+				<< t_elapsed.count() / 1000.0 << " ms (AlgoMLFMM.h)\n" << std::endl;
+		}
 	}
 
 	// 4. 计算插值矩阵
@@ -305,8 +310,9 @@ namespace AlgoMLFMM {
 		const std::vector<std::vector<kp_Point>>& kp_lvl,
 		const std::vector<std::vector<double>>& theta_level,
 		const std::vector<std::vector<double>>& phi_level,
-		int maxLevel_)
+		int maxLevel_, Stats::Context statistics = {})
 	{
+		Stats::ScopedStageTimer statisticsTimer(statistics, Stats::Stage::InterpolationBuild);
 		auto t_start = std::chrono::high_resolution_clock::now();
 		if (maxLevel_ < 2) {
 			throw std::invalid_argument("MLFMA interpolation requires maxLevel >= 2 (got " +
@@ -314,6 +320,7 @@ namespace AlgoMLFMM {
 		}
 		if (maxLevel_ == 2) {
 			interpol.clear();
+			statisticsTimer.stop();
 			return;
 		}
 
@@ -398,10 +405,13 @@ namespace AlgoMLFMM {
 			std::cout << "Info: Level " << i + 2 << " interpolation size = "
 				<< interpol[i].size() << " (AlgoMLFMM.h)" << std::endl;
 		}
-		auto t_end = std::chrono::high_resolution_clock::now();
-		auto t_elapsed = std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start);
-		std::cout << "Info: Interpolation matrix done, elapsed: "
-			<< t_elapsed.count() / 1000.0 << " ms (AlgoMLFMM.h)\n" << std::endl;
+		statisticsTimer.stop();
+		if (!statistics.owner) {
+			auto t_end = std::chrono::high_resolution_clock::now();
+			auto t_elapsed = std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start);
+			std::cout << "Info: Interpolation matrix done, elapsed: "
+				<< t_elapsed.count() / 1000.0 << " ms (AlgoMLFMM.h)\n" << std::endl;
+		}
 	}
 }// namespace AlgoMLFMM
 

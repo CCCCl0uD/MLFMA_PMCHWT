@@ -4,6 +4,7 @@
 #define OCTREE_H
 
 #include"MyStruct.h"
+#include "RunStatistics.h"
 
 #include <cmath>
 #include <cstdint>
@@ -80,7 +81,9 @@ public:
 		}
 	};
 
-	OCTree(const std::vector<RWGBase>& rwgs, double wavelength, const std::string& nasPath);
+	OCTree(const std::vector<RWGBase>& rwgs, double wavelength, const std::string& nasPath,
+		Stats::Context statistics = {});
+	std::uint64_t estimateStorageBytes() const noexcept;
 	const std::string nasPath;
 	int maxLevel_;
 	std::vector<std::vector<Node*>> octreeNodes_;

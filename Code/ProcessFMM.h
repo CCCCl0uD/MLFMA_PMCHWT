@@ -6,6 +6,7 @@
 #include "GaussPoints.h"
 #include "OverloadAlgo.h"
 #include "OCTree.h"
+#include "RunStatistics.h"
 
 #include <thread>
 #include <atomic>
@@ -186,15 +187,19 @@ namespace ProcessFMM {
 		const std::vector<OCTree::Node*>& nodes,
 		const std::vector<kp_Point>& kp_, const EMSource& wave,
 		const int rows, const gaussPoints& gausspoint, const double alpha,
-		bool showProgress = true)
+		bool showProgress = true, Stats::Context statistics = {})
 	{
+		Stats::ScopedStageTimer statisticsTimer(statistics, Stats::Stage::KernelBuild);
 		auto t_start = std::chrono::high_resolution_clock::now();
 		Vsmi = computeKernelMatrix(nodes, kp_, wave.k1(), rows, gausspoint, alpha, showProgress, KernelVsmi_Efie());
 		Vfmj = computeKernelMatrix(nodes, kp_, wave.k1(), rows, gausspoint, alpha, showProgress, KernelVfmj_Efie());
-		auto t_end = std::chrono::high_resolution_clock::now();
-		auto t_elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(t_end - t_start);
-		std::cout << "Info: Vsmi/Vfmj (EFIE) done, elapsed: " << t_elapsed.count() / 1000.0
-			<< " ms (ProcessFMM.h)" << std::endl;
+		statisticsTimer.stop();
+		if (!statistics.owner) {
+			auto t_end = std::chrono::high_resolution_clock::now();
+			auto t_elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(t_end - t_start);
+			std::cout << "Info: Vsmi/Vfmj (EFIE) done, elapsed: " << t_elapsed.count() / 1000.0
+				<< " ms (ProcessFMM.h)" << std::endl;
+		}
 	}
 
 	inline void computeVsmi_Vfmj_Cfie(
@@ -203,15 +208,19 @@ namespace ProcessFMM {
 		const std::vector<OCTree::Node*>& nodes,
 		const std::vector<kp_Point>& kp_, const EMSource& wave,
 		const int rows, const gaussPoints& gausspoint,
-		const double alpha, bool showProgress = true)
+		const double alpha, bool showProgress = true, Stats::Context statistics = {})
 	{
+		Stats::ScopedStageTimer statisticsTimer(statistics, Stats::Stage::KernelBuild);
 		auto t_start = std::chrono::high_resolution_clock::now();
 		Vsmi = computeKernelMatrix(nodes, kp_, wave.k1(), rows, gausspoint, alpha, showProgress, KernelVsmi_Efie());
 		Vfmj = computeKernelMatrix(nodes, kp_, wave.k1(), rows, gausspoint, alpha, showProgress, KernelVfmj_Cfie());
-		auto t_end = std::chrono::high_resolution_clock::now();
-		auto t_elapsed = std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start);
-		std::cout << "Info: Vsmi/Vfmj (CFIE) done, elapsed: " << t_elapsed.count() / 1000.0
-			<< " ms (ProcessFMM.h)" << std::endl;
+		statisticsTimer.stop();
+		if (!statistics.owner) {
+			auto t_end = std::chrono::high_resolution_clock::now();
+			auto t_elapsed = std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start);
+			std::cout << "Info: Vsmi/Vfmj (CFIE) done, elapsed: " << t_elapsed.count() / 1000.0
+				<< " ms (ProcessFMM.h)" << std::endl;
+		}
 	}
 
 	inline void computeVsmi_Vfmj_Die(
@@ -221,15 +230,19 @@ namespace ProcessFMM {
 		const std::vector<kp_Point>& kp_,
 		const std::complex<double> k_wave,
 		const int rows, const gaussPoints& gausspoint,
-		const double alpha, bool showProgress = true)
+		const double alpha, bool showProgress = true, Stats::Context statistics = {})
 	{
+		Stats::ScopedStageTimer statisticsTimer(statistics, Stats::Stage::KernelBuild);
 		auto t_start = std::chrono::high_resolution_clock::now();
 		Vsmi = computeKernelMatrix(nodes, kp_, k_wave, rows, gausspoint, alpha, showProgress, KernelVsmi_Efie());
 		Vfmj = computeKernelMatrix(nodes, kp_, k_wave, rows, gausspoint, alpha, showProgress, KernelVfmj_Efie());
-		auto t_end = std::chrono::high_resolution_clock::now();
-		auto t_elapsed = std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start);
-		std::cout << "Info: Vsmi/Vfmj (Dielectric) done, elapsed: " << t_elapsed.count() / 1000.0
-			<< " ms (ProcessFMM.h)" << std::endl;
+		statisticsTimer.stop();
+		if (!statistics.owner) {
+			auto t_end = std::chrono::high_resolution_clock::now();
+			auto t_elapsed = std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start);
+			std::cout << "Info: Vsmi/Vfmj (Dielectric) done, elapsed: " << t_elapsed.count() / 1000.0
+				<< " ms (ProcessFMM.h)" << std::endl;
+		}
 	}
 }
 

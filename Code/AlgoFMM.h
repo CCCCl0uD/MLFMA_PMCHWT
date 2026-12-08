@@ -16,6 +16,7 @@
 #include "OverloadAlgo.h"
 #include "EMSource.h"
 #include "OCTree.h"
+#include "RunStatistics.h"
 
 namespace AlgoFMM {
 	inline void computeBase_FMM(
@@ -201,8 +202,9 @@ namespace AlgoFMM {
 		std::vector<std::vector<int>>& node_farVec_id,
 		std::vector<std::vector<std::complex<double>>>& TF_fmm,
 		std::vector<std::vector<kp_Point>>& kp_lvl,
-		const std::complex<double> k_, const int L)
+		const std::complex<double> k_, const int L, Stats::Context statistics = {})
 	{
+		Stats::ScopedStageTimer statisticsTimer(statistics, Stats::Stage::TransferBuild);
 		auto t_start = std::chrono::high_resolution_clock::now();
 
 		// 初始化转移因子矩阵
@@ -281,10 +283,14 @@ namespace AlgoFMM {
 		}
 
 		progressThread.join();
-		auto t_end = std::chrono::high_resolution_clock::now();
-		auto t_elapsed = std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start);
-		std::cout << "\nInfo: Transfer factor calculation done, elapsed: "
-			<< t_elapsed.count() / 1000.0 << " ms (AlgoFMM.h)\n";
+		statisticsTimer.stop();
+		if (statistics.owner) std::cout << '\n';
+		if (!statistics.owner) {
+			auto t_end = std::chrono::high_resolution_clock::now();
+			auto t_elapsed = std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start);
+			std::cout << "\nInfo: Transfer factor calculation done, elapsed: "
+				<< t_elapsed.count() / 1000.0 << " ms (AlgoFMM.h)\n";
+		}
 	}
 }// namespace AlgoFMM
 

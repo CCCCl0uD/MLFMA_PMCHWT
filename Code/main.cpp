@@ -39,7 +39,7 @@ int main(int argc, char* argv[]) try {
 	// ------- Single -------
 	std::vector<Point> points;
 	std::vector<FaceElement> faces;
-	const std::string inputFile = "D:\\MyCode\\PMCHWT_MLFMA\\DATA\\Sphere_Die_1e9\\Sphere_Die_1e9.nas";
+	const std::string inputFile = "D:\\MyCode\\PMCHWT_MLFMA\\DATA\\Die\\Sphere_Die_1e9\\Sphere_Die_1e9.nas";
 	RCSExportConfig cfg(inputFile);
 	cfg.movingPathFile = "D:\\MyCode\\PMCHWT_MLFMA\\DATA\\Cube_0d5_0f20\\moving_path_Cube_1e9_z.txt";
 	const double freq = 1.0e9, E0 = 1.0;
@@ -60,6 +60,10 @@ int main(int argc, char* argv[]) try {
 
 	cfg.useFSBMono = false;
 	cfg.useCalderonV1 = false;
+	// Near ILUT is supported only for MLFMA + CFIE + GMRES.
+	cfg.useNearILUT = false;
+	cfg.ilutDropTol = 1.0e-3;
+	cfg.ilutFillFactor = 5;
 	cfg.fsbRho = 1.2;
 	cfg.exportFSBComplexField = false;
 	cfg.exportFSBSamples = false;
@@ -67,6 +71,10 @@ int main(int argc, char* argv[]) try {
 	cfg.radarY = 0.5;
 	cfg.radarZ = 0.7071067812;
 	cfg.useFSBMLFMAMoving = false;
+	// Geometry moving mode requires PEC EFIE/CFIE, mono, and a MATLAB trajectory.
+	cfg.useGeometryMLFMAMoving = false;
+	cfg.radarThetaDeg = 90.0;
+	cfg.radarPhiDeg = 0.0;
 	cfg.movingAngleMarginDeg = 2.0;
 	cfg.movingAngleMergeTolDeg = 0.25;
 	cfg.exportMovingAngles = false;
@@ -104,6 +112,17 @@ int main(int argc, char* argv[]) try {
 		std::cout << "Run log file: " << runLogger.path() << std::endl;
 	}
 
+	Stats::RunStatistics statistics;
+	const auto taskStatistics = statistics.createScope({Stats::ScopeKind::Task, 1, freq,
+		cfg.nasPath, Stats::algorithmName(static_cast<int>(cfg.selectAlgo)),
+		Stats::equationName(static_cast<int>(cfg.integralEqu)), "shared", Stats::modeName(cfg)});
+	cfg.statistics = taskStatistics;
+	if (auto* r = Stats::record(taskStatistics)) {
+		r->solverIsGmres = selectMatrixSolver == 0;
+		r->ilutEnabled = cfg.useNearILUT;
+	}
+	Stats::ScopeTimer taskTimer(taskStatistics);
+	const auto runCalculation = [&]() -> int {
 	gaussPoints gausspoint(cfg.nPoints);
 
 	MeshReadReport meshReport;
@@ -119,6 +138,12 @@ int main(int argc, char* argv[]) try {
 	if (!RWGGenerator::GenerateRWG(faces, points, rwgBases, rwgOptions, rwgReport)) {
 		std::cerr << "Error: RWG basis generation failed (main.cpp)" << std::endl;
 		return 2;
+	}
+
+	if (cfg.useGeometryMLFMAMoving) {
+		runGeometryMLFMAMoving(cfg, selectMatrixSolver, points, faces, rwgBases,
+			gausspoint, E0, wave, false);
+		return 0;
 	}
 
 	std::optional<CalderonGeometry> cpGeometry;
@@ -138,41 +163,53 @@ int main(int argc, char* argv[]) try {
 		}
 	}
 
+	cfg.statistics = statistics.child(taskStatistics, Stats::ScopeKind::Solver,
+		cfg.polWave == Polarization::H ? "H" : "V", Stats::modeName(cfg));
+	if (auto* r = Stats::record(cfg.statistics)) {
+		r->solverIsGmres = selectMatrixSolver == 0;
+		r->ilutEnabled = cfg.useNearILUT;
+	}
 	if (cfg.selectAlgo == selectAlgorithm::MoM) {
-		auto startMoM = std::chrono::high_resolution_clock::now();
 		MoM mom(cfg, selectMatrixSolver, rwgBases, gausspoint, E0, wave);
-		auto endMoM = std::chrono::high_resolution_clock::now();
-		auto durationMoM = std::chrono::duration_cast<std::chrono::microseconds>(endMoM - startMoM);
-		std::cout << "<<<< Info: MoM done, elapsed: " << durationMoM.count() / 1000.0 << " ms >>>> (main.cpp)\n" << std::endl;
 		return 0;
 	}
 
-	auto startOCTree = std::chrono::high_resolution_clock::now();
-	OCTree octree(rwgBases, wave.wavelength(), inputFile);
-	auto endOCTree = std::chrono::high_resolution_clock::now();
-	auto durationOCTree = std::chrono::duration_cast<std::chrono::microseconds>(endOCTree - startOCTree);
-	std::cout << "<<<< Info: OCTree built, elapsed: " << durationOCTree.count() / 1000.0 << " ms >>>> (main.cpp)\n" << std::endl;
+	OCTree octree(rwgBases, wave.wavelength(), inputFile, taskStatistics);
 
 	if (cfg.selectAlgo == selectAlgorithm::FMM) {
-		auto startFMM = std::chrono::high_resolution_clock::now();
 		FMM fmm(cfg, selectMatrixSolver,
 			octree.octreeNodes_, rwgBases, octree.maxLevel_, gausspoint,
 			E0, wave);
-		auto endFMM = std::chrono::high_resolution_clock::now();
-		auto durationFMM = std::chrono::duration_cast<std::chrono::microseconds>(endFMM - startFMM);
-		std::cout << "<<<< Info: FMM done, elapsed: " << durationFMM.count() / 1000.0 << " ms >>>> (main.cpp)\n" << std::endl;
 	}
 	else if (cfg.selectAlgo == selectAlgorithm::MLFMA) {
-		auto startMLFMA = std::chrono::high_resolution_clock::now();
 		MLFMM mlfmm(cfg, selectMatrixSolver,
 			octree.octreeNodes_, octree.octreeNodesDRvec_, rwgBases, octree.maxLevel_, gausspoint,
 			E0, wave, cpData);
-		auto endMLFMA = std::chrono::high_resolution_clock::now();
-		auto durationMLFMA = std::chrono::duration_cast<std::chrono::microseconds>(endMLFMA - startMLFMA);
-		std::cout << "<<<< Info: MLFMA done, elapsed: " << durationMLFMA.count() / 1000.0 << " ms >>>> (main.cpp)\n" << std::endl;
 	}
 
 	return 0;
+	};
+	try {
+		const int result = runCalculation();
+		taskTimer.stop(result == 0 ? Stats::Completion::Completed : Stats::Completion::Failed);
+		statistics.finishRun(result == 0);
+		writeFinalStatistics(runLogger, statistics);
+		return result;
+	}
+	catch (const std::exception& error) {
+		std::cerr << "Task failed: " << error.what() << '\n';
+		taskTimer.stop(Stats::Completion::Failed);
+		statistics.finishRun(false);
+		writeFinalStatistics(runLogger, statistics);
+		return 1;
+	}
+	catch (...) {
+		std::cerr << "Task failed: unknown exception\n";
+		taskTimer.stop(Stats::Completion::Failed);
+		statistics.finishRun(false);
+		writeFinalStatistics(runLogger, statistics);
+		throw;
+	}
 }
 catch (const std::exception& e) {
 	std::cerr << "Task failed: " << e.what() << '\n';

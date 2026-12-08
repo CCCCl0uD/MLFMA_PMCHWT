@@ -1,12 +1,28 @@
 # MLFMA 批量仿真配置文件
 # 行首 # 为注释
 # .\MLFMA.exe batch D:\MyCode\PMCHWT_MLFMA\MLFMA\Code\batch_config.txt
+# .\MLFMA.exe batch batch_config.txt
+# 配置内部的相对路径统一以本配置文件所在目录为基准，不依赖程序启动目录。
+# nas_files、moving_path_file、moving_nas_frames_dir 均可使用相对或绝对路径。
 
 # ============ 网格文件（分号分隔多个路径） ============
 nas_files = D:\MyCode\PMCHWT_MLFMA\DATA\4Qiuzhui\4Qiuzhui_2e9.nas
+# 只读取分号明确列出的 NAS；相对路径允许子目录和 ..，不扫描其他网格。
+# nas_files = A.nas;.\meshes\B.nas;..\DATA\C.nas;E:\Models\D.nas
 
-# ============ 频率列表 (Hz)，逗号分隔 ============
+# ============ 运动路径文件 ============
+# 四种 Moving 共用下方 FSB-Moving 段中的唯一 moving_path_file 定义。
+# 相对路径示例（使用时替换下方有效定义）：moving_path_file = ..\GMP_Moving\moving_path_climb.txt
+
+# ============ 频率 (Hz)，以下两种写法只启用一种 ============
+# frequencies 默认按频点分别输出，适用于双站、FSB 和 Moving 的多频计算。
 frequencies = 2.0e9
+
+# frequency_range 按 NAS 和发射极化汇总扫频，每个 NAS 在其所在目录输出 H/V 两个 TXT。
+# 普通静态单站 MLFMA-CFIE 输出 7 列；Geometry Moving 输出 14 列，按频率追加完整轨迹。
+# 极化由文件名标明；Geometry 汇总文件使用 frange..._GEOMETRY_MOVING_SWEEP 后缀。
+# 范围扫频需关闭 FSB、Calderon v1、Accurate Moving、ACA-RHS Moving；Geometry Moving 可单独开启。
+# frequency_range = 5.0e9:6.0e9:5.0e7
 
 # ============ 入射角度 ============
 # 方式1：直接列出 theta:phi 对（逗号分隔）
@@ -20,28 +36,42 @@ incident_angles = 90:0
 
 # ============ 散射角度范围 ============
 # Moving 模式下散射角扫描范围不作为运动路径角度来源，但仍需给合法值
+# sca_theta accepts endpoints from 0 to 360 degrees.
 sca_theta = 0:180
 sca_phi = 0:360
 step = 1
 
 # ============ 仿真参数 ============
-# algorithm: 0 = MoM, 1 = FMM, 2 = MLFMM
+# Use 0 for MoM, 1 for FMM, or 2 for MLFMA. Separate multiple algorithms with commas.
 algorithm = 2
 
 # integral_equation: 0 = EFIE, 1 = CFIE, 2 = PMCHWT
 integral_equation = 1
 
+# CFIE only: EFIE weight in [0, 1]; MFIE weight is 1 - cfie_alpha. Default: 0.3.
+cfie_alpha = 0.3
+
 # matrix_solver: 0 = GMRES, 1 = CGS
 matrix_solver = 0
 
-mono_dual = mono
+# Near-field ILUT: only algorithm=2, integral_equation=1, matrix_solver=0.
+# Keep calderon_v1=0 when enabled. Default: disabled.
+near_ilut = 0
+ilut_droptol = 1e-3
+ilut_fillfactor = 5
 
-# Calderon v1: static MLFMA PMCHWT only (algorithm = 2, integral_equation = 2).
-calderon_v1 = false
+# Use 1 for monostatic or 2 for bistatic.
+mono_dual = 1
+
+# 1, 3, 4, 6, 7, 12, 13, 16
+gauss_points = 7
+
+# Set omp_threads to an integer from 1 to 64. Non-positive values are errors.
+omp_threads = 14
 
 # ============ FSB ============
 # FSB mono acceleration: 0 = off, 1 = on
-# Only takes effect for mono runs; fsb_rho is the oversampling factor W = rho*k*a.
+# FSB applies to mono_dual = 1. fsb_rho is the oversampling factor W = rho*k*a.
 use_fsb_mono = 0
 fsb_rho = 1.2
 
@@ -53,24 +83,25 @@ export_fsb_samples = 0
 
 # ============ FSB-Moving ============
 # FSB-MLFMA moving path mode: 0 = off, 1 = on
-# Requires algorithm = 2, mono_dual = mono, integral_equation = 0 or 1, and moving_path_file.
-use_fsb_mlfma_moving = 1
+# Requires algorithm = 2, mono_dual = 1, integral_equation = 0 or 1, and moving_path_file.
+use_fsb_mlfma_moving = 0
+# 所有 Moving 模式共用此路径；相对路径以配置目录为基准。
 moving_path_file = D:\MyCode\PMCHWT_MLFMA\MLFMA\moving_path.txt
 radar_position = 0.5,0.5,0.7071067812
 moving_angle_margin_deg = 2.0
 moving_angle_merge_tol_deg = 0.25
-export_moving_angles = 1
+export_moving_angles = 0
 export_moving_complex_field = 0
-export_moving_samples = 1
+export_moving_samples = 0
 
 # ============ Accurate-MLFMA-Moving ============
 # Accurate moving mode: solve every moving state directly with MLFMA.
-# Requires algorithm = 2, mono_dual = mono, integral_equation = 0 or 1, and moving_path_file.
+# Requires algorithm = 2, mono_dual = 1, integral_equation = 0 or 1, and moving_path_file.
 use_accurate_mlfma_moving = 0
 
 # ============ ACA-RHS-Moving ============
 # ACA RHS moving acceleration: 0 = off, 1 = on
-# Requires algorithm = 2, mono_dual = mono, integral_equation = 0 or 1, and moving_path_file.
+# Requires algorithm = 2, mono_dual = 1, integral_equation = 0 or 1, and moving_path_file.
 use_aca_rhs_moving = 0
 aca_rhs_tol = 1.0e-3
 aca_rhs_max_rank = 0
@@ -79,11 +110,33 @@ export_aca_rhs_check = 1
 aca_rhs_check_count = 10
 export_aca_rhs_factors = 0
 
-gauss_points = 7
-omp_threads = 16
+# ============ Geometry-MLFMA-Moving ============
+# Rebuild the moved PEC mesh for each MATLAB trajectory sample.
+# Set algorithm = 2, mono_dual = 1, integral_equation = 0 or 1.
+# Set the FSB, Accurate and ACA-RHS moving switches and use_fsb_mono to 0.
+# Use frequencies for separate files per frequency, or frequency_range for one H/V pair per NAS.
+# Range output has 14 columns; idx restarts at 0 for each frequency block.
+# Keep merge_rcs_output absent or 0, and set calderon_v1 to 0. Replace moving_path_file above.
+# For range output, comment out frequencies above and enable, for example:
+# frequency_range = 5.0e9:6.0e9:5.0e7
+# Generate the example with geometryMoving = true in GMP_orbit_translate.m.
+use_geometry_mlfma_moving = 0
+# Read a complete trajectory from pre-generated NAS frames instead of transforming the original mesh.
+# Requires use_geometry_mlfma_moving = 1; nas_files is ignored while this option is enabled.
+# moving_path_file remains required for times, radar geometry and coherent phase.
+# Filenames: <prefix>_frame_000001.nas, ...; one consecutive sequence per directory.
+# Relative directories are resolved from this configuration file's directory.
+# Relative parent directories are also accepted, e.g. ..\output\climb_nas_frames.
+use_moving_nas_frames = 0
+# moving_nas_frames_dir = .\target_frames
+# moving_path_file = D:\MyCode\PMCHWT_MLFMA\MLFMA\GMP_Moving\moving_path_geometry.txt
+# Theta is measured from global +Z. Phi is measured from +X toward +Y.
+# radar_theta_deg = 90
+# radar_phi_deg = 0
+# radar_range_m = 1000
 
 # ============ 介质参数（仅 PMCHWT 时有效） ============
 material_list = 2.25,-0.0225,1.0,0.0;4.0,-0.08,1.0,0.0;10.0,-0.50,1.0,0.0
 
-# ============ 并行线程数 ============
-# omp_threads = 14
+# Calderon v1: static MLFMA PMCHWT only (algorithm = 2, integral_equation = 2).
+calderon_v1 = false

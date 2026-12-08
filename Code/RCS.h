@@ -1,6 +1,7 @@
 #pragma once
 
 #include "RCSExportConfig.h"
+#include "RunStatistics.h"
 #include "EMSource.h"
 #include "MovingTarget.h"
 #include "ACARHS.h"
@@ -10,9 +11,11 @@
 #include <chrono>
 #include <cmath>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -43,11 +46,16 @@ namespace RCSUtils {
 		std::cout << "Voltage vector export completed.\n";
 	}
 	inline int calculateAngleCount(double start, double end, double step) {
+		if (!std::isfinite(start) || !std::isfinite(end) || !std::isfinite(step) || step <= 0.0)
+			throw std::invalid_argument("Scan endpoints must be finite and step must be positive and finite");
+
 		const double diff = std::abs(end - start);
-		if (diff < 1.0e-9) {
-			return 1;
-		}
-		return static_cast<int>(std::ceil(diff / step - 1.0e-9)) + 1;
+		if (diff < 1.0e-9) return 1;
+
+		const double intervals = std::ceil(diff / step - 1.0e-9);
+		if (!std::isfinite(intervals) || intervals > (std::numeric_limits<int>::max)() - 1)
+			throw std::overflow_error("Too many samples on a scattering scan axis");
+		return static_cast<int>((std::max)(1.0, intervals)) + 1;
 	}
 
 	inline double calculateAngleAt(double start, double end, double step, int idx, int count) {
@@ -58,10 +66,43 @@ namespace RCSUtils {
 		return start + direction * idx * step;
 	}
 
-	inline int calculateNumPoints(double start, double startPhi, double end, double endPhi, double step) {
-		return calculateAngleCount(start, end, step) *
-			calculateAngleCount(startPhi, endPhi, step);
+	struct ScanGridCounts {
+		int thetaCount;
+		int phiCount;
+		int pointCount;
+	};
+
+	inline ScanGridCounts calculateScanGridCounts(
+		double thetaStart, double phiStart, double thetaEnd, double phiEnd, double step) {
+		const int thetaCount = calculateAngleCount(thetaStart, thetaEnd, step);
+		const int phiCount = calculateAngleCount(phiStart, phiEnd, step);
+		if (thetaCount > (std::numeric_limits<int>::max)() / phiCount)
+			throw std::overflow_error("Too many points in the scattering scan grid");
+		return {thetaCount, phiCount, thetaCount * phiCount};
 	}
+
+	inline ScanGridCounts calculateScanGridCounts(const RCSExportConfig& cfg) {
+		return calculateScanGridCounts(
+			cfg.scaThetaStart, cfg.scaPhiStart, cfg.scaThetaEnd, cfg.scaPhiEnd, cfg.scaStep);
+	}
+
+	inline int calculateNumPoints(double start, double startPhi, double end, double endPhi, double step) {
+		return calculateScanGridCounts(start, startPhi, end, endPhi, step).pointCount;
+	}
+
+	struct ScanAngles {
+		double thetaDeg;
+		double phiDeg;
+	};
+
+	inline ScanAngles toCalculationAngles(double thetaScan, double phiScan) {
+		const double theta = thetaScan == 360.0 ? 0.0 : thetaScan;
+		if (theta > 180.0) {
+			return {360.0 - theta, my_fsb::normalizePhiDeg(phiScan + 180.0)};
+		}
+		return {theta, my_fsb::normalizePhiDeg(phiScan)};
+	}
+
 	struct RCSGridValue {
 		double rcs = 0.0;
 		double rcs_v = 0.0;
@@ -69,6 +110,23 @@ namespace RCSUtils {
 		std::complex<double> E_v = 0.0;
 		std::complex<double> E_h = 0.0;
 	};
+
+	inline void writeGeometryMovingHeader(std::ostream& output) {
+		output << "idx\ttime_s\tfrequency_GHz\trange_m\trange_delta_m\ttheta_deg\tphi_deg\t"
+			"rcs_total_dbsm\trcs_v_dbsm\trcs_h_dbsm\tEv_re\tEv_im\tEh_re\tEh_im\n";
+	}
+
+	inline void writeGeometryMovingRow(std::ostream& output, std::size_t frame,
+		double timeSeconds, double frequencyHz, const MovingTarget::GeometryObservation& observation,
+		const RCSGridValue& value, const std::complex<double>& echoV, const std::complex<double>& echoH) {
+		output << std::defaultfloat << std::setprecision(std::numeric_limits<double>::max_digits10)
+			<< frame << '\t' << timeSeconds << '\t' << (frequencyHz / 1.0e9) << '\t'
+			<< observation.range << '\t' << observation.rangeDelta << '\t'
+			<< observation.thetaDeg << '\t' << observation.phiDeg << '\t'
+			<< value.rcs << '\t' << value.rcs_v << '\t' << value.rcs_h << '\t'
+			<< echoV.real() << '\t' << echoV.imag() << '\t'
+			<< echoH.real() << '\t' << echoH.imag() << '\n';
+	}
 
 	inline bool isThetaPole(double thetaDeg) {
 		const double eps = 1.0e-9;
@@ -81,13 +139,8 @@ namespace RCSUtils {
 
 	inline RCSGridValue projectRCSGridValue(
 		const std::vector<std::complex<double>>& RCS_pre,
-		double data_pol, double thetaDeg, double phiDeg)
+		const std::array<double, 3>& vec_v, const std::array<double, 3>& vec_h)
 	{
-		EMSource pw;
-		pw.initPW(data_pol, thetaDeg, phiDeg);
-		double vec_v[3] = { pw.vTh(0), pw.vTh(1), pw.vTh(2) };
-		double vec_h[3] = { pw.vPh(0), pw.vPh(1), pw.vPh(2) };
-
 		RCSGridValue value;
 		value.E_v = vec_v[0] * RCS_pre[0] + vec_v[1] * RCS_pre[1] + vec_v[2] * RCS_pre[2];
 		value.E_h = vec_h[0] * RCS_pre[0] + vec_h[1] * RCS_pre[1] + vec_h[2] * RCS_pre[2];
@@ -97,13 +150,19 @@ namespace RCSUtils {
 		return value;
 	}
 
+	inline RCSGridValue projectRCSGridValue(
+		const std::vector<std::complex<double>>& RCS_pre,
+		double data_pol, double thetaDeg, double phiDeg)
+	{
+		EMSource pw;
+		pw.initPW(data_pol, thetaDeg, phiDeg);
+		return projectRCSGridValue(RCS_pre, { pw.vTh(0), pw.vTh(1), pw.vTh(2) },
+			{ pw.vPh(0), pw.vPh(1), pw.vPh(2) });
+	}
+
 	template<typename SolverType>
 	inline void calculateRCS(SolverType& solver, const std::complex<double>* I_solve, std::vector<std::complex<double>>& RCS_pre,
-		std::complex<double> k_, std::complex<double> eta_, double th, double ph) {
-		std::array<double, 3> r;
-		const double theta = (th / 180.0) * Pi;
-		const double phi = (ph / 180.0) * Pi;
-		r = { sin(theta) * cos(phi), sin(theta) * sin(phi), cos(theta) };
+		std::complex<double> k_, std::complex<double> eta_, const std::array<double, 3>& r) {
 
 		RCS_pre.assign(3, 0.0);
 
@@ -158,6 +217,15 @@ namespace RCSUtils {
 			RCS_pre[1] += coeff * F_temp[1] * I_solve[rwgid];
 			RCS_pre[2] += coeff * F_temp[2] * I_solve[rwgid];
 		}
+	}
+
+	template<typename SolverType>
+	inline void calculateRCS(SolverType& solver, const std::complex<double>* I_solve, std::vector<std::complex<double>>& RCS_pre,
+		std::complex<double> k_, std::complex<double> eta_, double th, double ph) {
+		const double theta = (th / 180.0) * Pi;
+		const double phi = (ph / 180.0) * Pi;
+		calculateRCS(solver, I_solve, RCS_pre, k_, eta_,
+			{ sin(theta) * cos(phi), sin(theta) * sin(phi), cos(theta) });
 	}
 
 	template<typename SolverType>
@@ -239,7 +307,10 @@ namespace RCSUtils {
 	}
 
 	template<typename SolverType, typename ComputeVFunc>
-	inline void computeDualStatic(SolverType& solver, const RCSExportConfig& cfg, ComputeVFunc computeV) {
+	inline void computeDualStatic(SolverType& solver, const RCSExportConfig& cfg, ComputeVFunc computeV,
+		const std::function<void()>& beforeCompleted = {}) {
+		const auto scan = calculateScanGridCounts(cfg);
+		const int thetaNum = scan.thetaCount, phiNum = scan.phiCount;
 		// �� cfg ��ȡ����
 		double inc_th = cfg.incTheta;
 		double inc_ph = cfg.incPhi;
@@ -277,9 +348,6 @@ namespace RCSUtils {
 
 		// ����˫վ RCS
 		auto rcsFile = cfg.openFile("_RCS", "txt");
-		const int thetaNum = calculateAngleCount(cfg.scaThetaStart, cfg.scaThetaEnd, cfg.scaStep);
-		const int phiNum = calculateAngleCount(cfg.scaPhiStart, cfg.scaPhiEnd, cfg.scaStep);
-		const int totalPoints = thetaNum * phiNum;
 		int idx = 0;
 		for (int it = 0; it < thetaNum; ++it) {
 			double th_dual = calculateAngleAt(
@@ -287,11 +355,12 @@ namespace RCSUtils {
 			for (int ip = 0; ip < phiNum; ++ip, ++idx) {
 				double ph_dual = calculateAngleAt(
 					cfg.scaPhiStart, cfg.scaPhiEnd, cfg.scaStep, ip, phiNum);
+				const auto calc = toCalculationAngles(th_dual, ph_dual);
 				std::vector<std::complex<double>> RCS_pre(3, 0.0);
-				RCSUtils::calculateRCS(solver, I_solve, RCS_pre, solver.wave.k1(), solver.wave.eta1(), th_dual, ph_dual);
+				RCSUtils::calculateRCS(solver, I_solve, RCS_pre, solver.wave.k1(), solver.wave.eta1(), calc.thetaDeg, calc.phiDeg);
 
 				// ���㼫������
-				pw.initPW(data_pol, th_dual, ph_dual);
+				pw.initPW(data_pol, calc.thetaDeg, calc.phiDeg);
 				double vec_v[3] = { pw.vTh(0), pw.vTh(1), pw.vTh(2) };
 				double vec_h[3] = { pw.vPh(0), pw.vPh(1), pw.vPh(2) };
 				std::complex<double> E_v = vec_v[0] * RCS_pre[0] + vec_v[1] * RCS_pre[1] + vec_v[2] * RCS_pre[2];
@@ -305,41 +374,50 @@ namespace RCSUtils {
 			}
 		}
 		size_t mem = solver.computeMem();
+		if (cfg.statistics.owner) Stats::observeMemory(cfg.statistics, Stats::MemoryKind::AlgorithmEstimate,
+			static_cast<std::uint64_t>(mem), Stats::MemoryBasis::LegacyPartialStorage);
 		delete[] I_solve;
 		delete[] Vec_R;
 		rcsFile << "\n\nAlgorithm memory = " << mem / (1024.0 * 1024.0) << " MB\n";
 		rcsFile.close();
-		std::cout << "Algorithm memory = " << mem / (1024.0 * 1024.0) << " MB" << std::endl;
+		if (!cfg.statistics.owner) std::cout << "Algorithm memory = " << mem / (1024.0 * 1024.0) << " MB" << std::endl;
+		if (beforeCompleted) beforeCompleted();
 		std::cout << "RCS export completed." << std::endl;
 	}
 
+	inline void writeMonoStaticRow(std::ostream& output, const RCSExportConfig& cfg,
+		double theta, double phi, int angleIndex, const RCSGridValue& point) {
+		if (cfg.mergedRcs) {
+			output << cfg.sweepTaskIndex << '\t'
+				<< std::defaultfloat << std::setprecision(std::numeric_limits<double>::max_digits10)
+				<< (cfg.sweepFrequencyHz / 1.0e9) << '\t';
+			if (cfg.sweepIncludeIncidentPol) output << cfg.polWaveStr() << '\t';
+		}
+		output << std::fixed << std::setprecision(12) << std::setw(cfg.mergedRcs ? 0 : 16)
+			<< theta << '\t' << phi << '\t';
+		if (!cfg.mergedRcs) output << angleIndex << '\t';
+		output << point.rcs << '\t' << point.rcs_v << '\t' << point.rcs_h << '\n';
+		if (!cfg.mergedRcs) output.flush();
+	}
+
 	template<typename SolverType, typename ComputeVFunc>
-	inline void computeMonoStatic(SolverType& solver, const RCSExportConfig& cfg, ComputeVFunc computeV) {
+	inline void computeMonoStatic(SolverType& solver, const RCSExportConfig& cfg, ComputeVFunc computeV,
+		const std::function<void()>& beforeCompleted = {}) {
+		const auto scan = calculateScanGridCounts(cfg);
+		const int thetaNum = scan.thetaCount, phiNum = scan.phiCount;
 		std::ofstream rcsFile;
 		if (!cfg.mergedRcs) rcsFile = cfg.openFile("_RCS", "txt");
 		std::ostream& rcsOutput = cfg.mergedRcs ? *cfg.mergedRcs : rcsFile;
 		const std::string polWave = cfg.polWaveStr();
 		const double data_pol = (polWave == "V") ? 0.0 : 90.0;
 		const auto writeRow = [&](double theta, double phi, int angleIndex, const RCSGridValue& point) {
-			if (cfg.mergedRcs) {
-				rcsOutput << cfg.sweepTaskIndex << '\t'
-					<< std::defaultfloat << std::setprecision(std::numeric_limits<double>::max_digits10)
-					<< cfg.sweepFrequencyHz << '\t' << polWave << '\t';
-			}
-			rcsOutput << std::fixed << std::setprecision(12) << std::setw(cfg.mergedRcs ? 0 : 16)
-				<< theta << '\t' << phi << '\t';
-			if (!cfg.mergedRcs) rcsOutput << angleIndex << '\t';
-			rcsOutput << point.rcs << '\t' << point.rcs_v << '\t' << point.rcs_h << '\n';
-			if (!cfg.mergedRcs) rcsOutput.flush();
+			writeMonoStaticRow(rcsOutput, cfg, theta, phi, angleIndex, point);
 		};
-		const int thetaNum = calculateAngleCount(cfg.scaThetaStart, cfg.scaThetaEnd, cfg.scaStep);
-		const int phiNum = calculateAngleCount(cfg.scaPhiStart, cfg.scaPhiEnd, cfg.scaStep);
-		const int totalPoints = thetaNum * phiNum;
 		int idx = 0;
 		for (int it = 0; it < thetaNum; ++it) {
 			double th_mono = calculateAngleAt(
 				cfg.scaThetaStart, cfg.scaThetaEnd, cfg.scaStep, it, thetaNum);
-			const bool thetaPole = isThetaPole(th_mono);
+			const bool thetaPole = isThetaPole(toCalculationAngles(th_mono, 0.0).thetaDeg);
 			bool hasPoleValue = false;
 			RCSGridValue poleValue;
 			for (int ip = 0; ip < phiNum; ++ip, ++idx) {
@@ -347,15 +425,16 @@ namespace RCSUtils {
 					cfg.scaPhiStart, cfg.scaPhiEnd, cfg.scaStep, ip, phiNum);
 				if (thetaPole && hasPoleValue) {
 					writeRow(th_mono, ph_mono, idx, poleValue);
-					std::cout << "Mono pole angle point " << (idx + 1) << " / " << totalPoints
+					std::cout << "Mono pole angle point " << (idx + 1) << " / " << scan.pointCount
 						<< " copied: theta=" << th_mono << ", phi=" << ph_mono << std::endl;
 					continue;
 				}
-				const double ph_compute = thetaPole ? canonicalPolePhiDeg() : ph_mono;
+				auto calc = toCalculationAngles(th_mono, ph_mono);
+				if (thetaPole) calc.phiDeg = canonicalPolePhiDeg();
 
 				double kinc[3], einc[3], hinc[3];
 				EMSource pw;
-				pw.initPW(data_pol, th_mono, ph_compute);
+				pw.initPW(data_pol, calc.thetaDeg, calc.phiDeg);
 				kinc[0] = pw.vW(0); kinc[1] = pw.vW(1); kinc[2] = pw.vW(2);
 				einc[0] = pw.vE(0); einc[1] = pw.vE(1); einc[2] = pw.vE(2);
 				hinc[0] = pw.vH(0); hinc[1] = pw.vH(1); hinc[2] = pw.vH(2);
@@ -386,7 +465,7 @@ namespace RCSUtils {
 
 				// ���� RCS
 				std::vector<std::complex<double>> RCS_pre(3, 0.0);
-				RCSUtils::calculateRCS(solver, I_solve, RCS_pre, solver.wave.k1(), solver.wave.eta1(), th_mono, ph_compute);
+				RCSUtils::calculateRCS(solver, I_solve, RCS_pre, solver.wave.k1(), solver.wave.eta1(), calc.thetaDeg, calc.phiDeg);
 				double vec_v[3] = { pw.vTh(0), pw.vTh(1), pw.vTh(2) };
 				double vec_h[3] = { pw.vPh(0), pw.vPh(1), pw.vPh(2) };
 				std::complex<double> E_v = vec_v[0] * RCS_pre[0] + vec_v[1] * RCS_pre[1] + vec_v[2] * RCS_pre[2];
@@ -400,7 +479,7 @@ namespace RCSUtils {
 					hasPoleValue = true;
 				}
 				writeRow(th_mono, ph_mono, idx, point);
-				std::cout << "Mono angle point " << (idx + 1) << " / " << totalPoints
+				std::cout << "Mono angle point " << (idx + 1) << " / " << scan.pointCount
 					<< " completed: theta=" << th_mono << ", phi=" << ph_mono << std::endl;
 
 				delete[] I_solve;
@@ -408,11 +487,16 @@ namespace RCSUtils {
 			}
 		}
 		if (rcsFile.is_open()) rcsFile.close();
+		if (cfg.statistics.owner) Stats::observeMemory(cfg.statistics, Stats::MemoryKind::AlgorithmEstimate,
+			static_cast<std::uint64_t>(solver.computeMem()), Stats::MemoryBasis::LegacyPartialStorage);
+		if (beforeCompleted) beforeCompleted();
 		std::cout << "RCS export completed." << std::endl;
 	}
 
 	template<typename SolverType, typename ComputeVFunc>
 	inline void computeDualStatic_PMCHWT(SolverType& solver, const RCSExportConfig& cfg, ComputeVFunc computeV) {
+		const auto scan = calculateScanGridCounts(cfg);
+		const int thetaNum = scan.thetaCount, phiNum = scan.phiCount;
 		double inc_th = cfg.incTheta;
 		double inc_ph = cfg.incPhi;
 		std::string pol_wave = cfg.polWaveStr();
@@ -444,9 +528,6 @@ namespace RCSUtils {
 		std::complex<double>* I_M = I_solve + solver.row;
 
 		auto rcsFile = cfg.openFile("_RCS", "txt");
-		const int thetaNum = calculateAngleCount(cfg.scaThetaStart, cfg.scaThetaEnd, cfg.scaStep);
-		const int phiNum = calculateAngleCount(cfg.scaPhiStart, cfg.scaPhiEnd, cfg.scaStep);
-		const int totalPoints = thetaNum * phiNum;
 		int idx = 0;
 		for (int it = 0; it < thetaNum; ++it) {
 			double th_dual = calculateAngleAt(
@@ -454,12 +535,13 @@ namespace RCSUtils {
 			for (int ip = 0; ip < phiNum; ++ip, ++idx) {
 				double ph_dual = calculateAngleAt(
 					cfg.scaPhiStart, cfg.scaPhiEnd, cfg.scaStep, ip, phiNum);
+				const auto calc = toCalculationAngles(th_dual, ph_dual);
 				std::vector<std::complex<double>> RCS_pre(3, 0.0);
 				RCSUtils::calculateRCS_PMCHWT(solver, I_J, I_M, RCS_pre,
 					solver.wave.k1(), solver.wave.k2(), solver.wave.eta1(), solver.wave.eta2(),
-					th_dual, ph_dual);
+					calc.thetaDeg, calc.phiDeg);
 
-				pw.initPW(data_pol, th_dual, ph_dual);
+				pw.initPW(data_pol, calc.thetaDeg, calc.phiDeg);
 				double vec_v[3] = { pw.vTh(0), pw.vTh(1), pw.vTh(2) };
 				double vec_h[3] = { pw.vPh(0), pw.vPh(1), pw.vPh(2) };
 				std::complex<double> E_v = vec_v[0] * RCS_pre[0]
@@ -476,26 +558,27 @@ namespace RCSUtils {
 			}
 		}
 		size_t mem = solver.computeMem();
+		if (cfg.statistics.owner) Stats::observeMemory(cfg.statistics, Stats::MemoryKind::AlgorithmEstimate,
+			static_cast<std::uint64_t>(mem), Stats::MemoryBasis::LegacyPartialStorage);
 		rcsFile << "\n\nMoM memory = "
 			<< mem / (1024.0 * 1024.0) << " MB\n";
 		rcsFile.close();
-		std::cout << "MoM memory = "
+		if (!cfg.statistics.owner) std::cout << "MoM memory = "
 			<< mem / (1024.0 * 1024.0) << " MB" << std::endl;
 		std::cout << "RCS (PMCHW Dual) export completed." << std::endl;
 	}
 
 	template<typename SolverType, typename ComputeVFunc>
 	inline void computeMonoStatic_PMCHWT(SolverType& solver, const RCSExportConfig& cfg, ComputeVFunc computeV) {
+		const auto scan = calculateScanGridCounts(cfg);
+		const int thetaNum = scan.thetaCount, phiNum = scan.phiCount;
 		auto rcsFile = cfg.openFile("_RCS", "txt");
-		const int thetaNum = calculateAngleCount(cfg.scaThetaStart, cfg.scaThetaEnd, cfg.scaStep);
-		const int phiNum = calculateAngleCount(cfg.scaPhiStart, cfg.scaPhiEnd, cfg.scaStep);
-		const int totalPoints = thetaNum * phiNum;
 		int totalRow = 2 * solver.row;
 		int idx = 0;
 		for (int it = 0; it < thetaNum; ++it) {
 			double th_mono = calculateAngleAt(
 				cfg.scaThetaStart, cfg.scaThetaEnd, cfg.scaStep, it, thetaNum);
-			const bool thetaPole = isThetaPole(th_mono);
+			const bool thetaPole = isThetaPole(toCalculationAngles(th_mono, 0.0).thetaDeg);
 			bool hasPoleValue = false;
 			RCSGridValue poleValue;
 			for (int ip = 0; ip < phiNum; ++ip, ++idx) {
@@ -505,17 +588,18 @@ namespace RCSUtils {
 					rcsFile << std::fixed << std::setprecision(12);
 					rcsFile << std::setw(16) << th_mono << "\t" << ph_mono << "\t" << idx << "\t"
 						<< poleValue.rcs << "\t" << poleValue.rcs_v << "\t" << poleValue.rcs_h << std::endl;
-					std::cout << "Mono pole angle point " << (idx + 1) << " / " << totalPoints
+					std::cout << "Mono pole angle point " << (idx + 1) << " / " << scan.pointCount
 						<< " copied: theta=" << th_mono << ", phi=" << ph_mono << std::endl;
 					continue;
 				}
-				const double ph_compute = thetaPole ? canonicalPolePhiDeg() : ph_mono;
+				auto calc = toCalculationAngles(th_mono, ph_mono);
+				if (thetaPole) calc.phiDeg = canonicalPolePhiDeg();
 				std::string pol_wave = cfg.polWaveStr();
 				double data_pol = (pol_wave == "V") ? 0.0 : 90.0;
 
 				double kinc[3], einc[3], hinc[3];
 				EMSource pw;
-				pw.initPW(data_pol, th_mono, ph_compute);
+				pw.initPW(data_pol, calc.thetaDeg, calc.phiDeg);
 				kinc[0] = pw.vW(0); kinc[1] = pw.vW(1); kinc[2] = pw.vW(2);
 				einc[0] = pw.vE(0); einc[1] = pw.vE(1); einc[2] = pw.vE(2);
 				hinc[0] = pw.vH(0); hinc[1] = pw.vH(1); hinc[2] = pw.vH(2);
@@ -536,7 +620,7 @@ namespace RCSUtils {
 				std::vector<std::complex<double>> RCS_pre(3, 0.0);
 				RCSUtils::calculateRCS_PMCHWT(solver, I_J, I_M, RCS_pre,
 					solver.wave.k1(), solver.wave.k2(), solver.wave.eta1(), solver.wave.eta2(),
-					th_mono, ph_compute);
+					calc.thetaDeg, calc.phiDeg);
 
 				double vec_v[3] = { pw.vTh(0), pw.vTh(1), pw.vTh(2) };
 				double vec_h[3] = { pw.vPh(0), pw.vPh(1), pw.vPh(2) };
@@ -557,11 +641,13 @@ namespace RCSUtils {
 				rcsFile << std::setw(16) << th_mono << "\t" << ph_mono << "\t"
 					<< idx << "\t" << rcs << "\t" << rcs_v << "\t" << rcs_h
 					<< std::endl;
-				std::cout << "PMCHWT mono angle point " << (idx + 1) << " / " << totalPoints
+				std::cout << "PMCHWT mono angle point " << (idx + 1) << " / " << scan.pointCount
 					<< " completed: theta=" << th_mono << ", phi=" << ph_mono << std::endl;
 			}
 		}
 		rcsFile.close();
+		if (cfg.statistics.owner) Stats::observeMemory(cfg.statistics, Stats::MemoryKind::AlgorithmEstimate,
+			static_cast<std::uint64_t>(solver.computeMem()), Stats::MemoryBasis::LegacyPartialStorage);
 		std::cout << "RCS (PMCHW Mono) export completed." << std::endl;
 	}
 
@@ -620,6 +706,8 @@ namespace RCSUtils {
 	inline void exportFSBScanGrid(const RCSExportConfig& cfg,
 		const std::vector<std::vector<FSBMonoSample>>& rings)
 	{
+		const auto scan = calculateScanGridCounts(cfg);
+		const int thetaNum = scan.thetaCount, phiNum = scan.phiCount;
 		auto rcsFile = cfg.openFile("_RCS_FSB", "txt");
 
 		std::ofstream fieldFile;
@@ -629,8 +717,6 @@ namespace RCSUtils {
 
 		const std::string pol_wave = cfg.polWaveStr();
 		const double data_pol = (pol_wave == "V") ? 0.0 : 90.0;
-		const int thetaNum = calculateAngleCount(cfg.scaThetaStart, cfg.scaThetaEnd, cfg.scaStep);
-		const int phiNum = calculateAngleCount(cfg.scaPhiStart, cfg.scaPhiEnd, cfg.scaStep);
 
 		rcsFile << std::fixed << std::setprecision(12);
 		if (cfg.exportFSBComplexField) {
@@ -641,7 +727,7 @@ namespace RCSUtils {
 			double thetaDeg = calculateAngleAt(
 				cfg.scaThetaStart, cfg.scaThetaEnd, cfg.scaStep, it, thetaNum);
 
-			const bool thetaPole = isThetaPole(thetaDeg);
+			const bool thetaPole = isThetaPole(toCalculationAngles(thetaDeg, 0.0).thetaDeg);
 			bool hasPoleValue = false;
 			RCSGridValue poleValue;
 
@@ -653,11 +739,10 @@ namespace RCSUtils {
 					value = poleValue;
 				}
 				else {
-					const double phiComputeDeg = thetaPole ? canonicalPolePhiDeg() : phiDeg;
-					const double phiInterpDeg = my_fsb::normalizePhiDeg(phiComputeDeg);
-					std::vector<std::complex<double>> RCS_pre =
-						my_fsb::interpolateFSBField(rings, thetaDeg, phiInterpDeg);
-					value = projectRCSGridValue(RCS_pre, data_pol, thetaDeg, phiComputeDeg);
+					auto calc = toCalculationAngles(thetaDeg, phiDeg);
+					if (thetaPole) calc.phiDeg = canonicalPolePhiDeg();
+					const auto RCS_pre = my_fsb::interpolateFSBField(rings, calc.thetaDeg, calc.phiDeg);
+					value = projectRCSGridValue(RCS_pre, data_pol, calc.thetaDeg, calc.phiDeg);
 					if (thetaPole) {
 						poleValue = value;
 						hasPoleValue = true;
@@ -881,10 +966,16 @@ namespace RCSUtils {
 				<< (timeIndex + 1) << " / " << timeCount << " RCS computed" << std::endl;
 		}
 
-		const size_t mem = solver.computeMem() +
+		const size_t solverMem = solver.computeMem();
+		const size_t extraMem =
 			my_memory::memory1D<std::complex<double>>(I_solve) +
 			my_memory::memory1D<std::complex<double>>(Vec_R);
-		std::cout << "Algorithm memory = "
+		const size_t mem = solverMem + extraMem;
+		if (cfg.statistics.owner) Stats::observeMemory(cfg.statistics, Stats::MemoryKind::AlgorithmEstimate,
+			static_cast<std::uint64_t>(solverMem), Stats::MemoryBasis::LegacyPartialStorage);
+		Stats::observeMemory(cfg.statistics, Stats::MemoryKind::ModeExtraEstimate,
+			static_cast<std::uint64_t>(extraMem), Stats::MemoryBasis::LegacyPartialStorage);
+		if (!cfg.statistics.owner) std::cout << "Algorithm memory = "
 			<< mem / (1024.0 * 1024.0) << " MB" << std::endl;
 		std::cout << "RCS Accurate-MLFMA-Moving export completed." << std::endl;
 	}
@@ -944,13 +1035,15 @@ namespace RCSUtils {
 
 		std::cout << "ACA-RHS-MLFMA-Moving states = " << timeCount << std::endl;
 		std::cout << "ACA-RHS-MLFMA-Moving RHS rows = " << rowCount << std::endl;
-		auto acaRHSStart = std::chrono::high_resolution_clock::now();
+		Stats::ScopedStageTimer acaStatistics(cfg.statistics, Stats::Stage::AcaFactorization);
+		auto acaRHSStart = std::chrono::steady_clock::now();
 		ACARHS::Factors factors =
 			ACARHS::factorize(rowCount, timeCount, options, computeColumn, computeEntry);
-		auto acaRHSEnd = std::chrono::high_resolution_clock::now();
+		acaStatistics.stop();
+		auto acaRHSEnd = std::chrono::steady_clock::now();
 		const auto acaRHSElapsed =
 			std::chrono::duration_cast<std::chrono::microseconds>(acaRHSEnd - acaRHSStart);
-		std::cout << "Info: ACA-RHS factorization done, elapsed: "
+		if (!cfg.statistics.owner) std::cout << "Info: ACA-RHS factorization done, elapsed: "
 			<< acaRHSElapsed.count() / 1000.0 << " ms" << std::endl;
 		std::cout << "ACA-RHS-MLFMA-Moving rank = " << factors.rank << std::endl;
 
@@ -1023,12 +1116,18 @@ namespace RCSUtils {
 				<< (timeIndex + 1) << " / " << timeCount << " RCS computed" << std::endl;
 		}
 
-		const size_t mem = solver.computeMem() +
+		const size_t solverMem = solver.computeMem();
+		const size_t extraMem =
 			my_memory::memory1D<std::complex<double>>(factors.U) +
 			my_memory::memory1D<std::complex<double>>(factors.V) +
 			my_memory::memory1D<std::complex<double>>(modeSolutions);
+		const size_t mem = solverMem + extraMem;
+		if (cfg.statistics.owner) Stats::observeMemory(cfg.statistics, Stats::MemoryKind::AlgorithmEstimate,
+			static_cast<std::uint64_t>(solverMem), Stats::MemoryBasis::LegacyPartialStorage);
+		Stats::observeMemory(cfg.statistics, Stats::MemoryKind::ModeExtraEstimate,
+			static_cast<std::uint64_t>(extraMem), Stats::MemoryBasis::LegacyPartialStorage);
 		std::cout << "ACA-RHS-MLFMA-Moving rank = " << factors.rank << std::endl;
-		std::cout << "Algorithm memory = "
+		if (!cfg.statistics.owner) std::cout << "Algorithm memory = "
 			<< mem / (1024.0 * 1024.0) << " MB" << std::endl;
 		std::cout << "RCS ACA-RHS-MLFMA-Moving export completed." << std::endl;
 	}
@@ -1152,8 +1251,10 @@ namespace RCSUtils {
 		}
 
 		const size_t mem = solver.computeMem();
+		if (cfg.statistics.owner) Stats::observeMemory(cfg.statistics, Stats::MemoryKind::AlgorithmEstimate,
+			static_cast<std::uint64_t>(mem), Stats::MemoryBasis::LegacyPartialStorage);
 		std::cout << "FSB-MLFMA-Moving sample points = " << sampleCount << std::endl;
-		std::cout << "Algorithm memory = "
+		if (!cfg.statistics.owner) std::cout << "Algorithm memory = "
 			<< mem / (1024.0 * 1024.0) << " MB" << std::endl;
 		std::cout << "RCS FSB-MLFMA-Moving export completed." << std::endl;
 	}
@@ -1258,8 +1359,10 @@ namespace RCSUtils {
 		RCSUtils::exportFSBScanGrid(cfg, rings);
 
 		const size_t mem = solver.computeMem();
+		if (cfg.statistics.owner) Stats::observeMemory(cfg.statistics, Stats::MemoryKind::AlgorithmEstimate,
+			static_cast<std::uint64_t>(mem), Stats::MemoryBasis::LegacyPartialStorage);
 		std::cout << "FSB sample points = " << sampleCount << std::endl;
-		std::cout << "Algorithm memory = "
+		if (!cfg.statistics.owner) std::cout << "Algorithm memory = "
 			<< mem / (1024.0 * 1024.0) << " MB" << std::endl;
 		std::cout << "RCS FSB export completed." << std::endl;
 	}

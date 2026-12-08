@@ -8,17 +8,21 @@
 #include "EMSource.h"
 #include "GaussPoints.h"
 #include "CalderonV1.h"
+#include "NearFieldILUT.h"
+#include <cstdint>
 #include <optional>
 
 class MLFMM {
 public:
+	enum class RunMode { Configured, AssembleOnly };
+
 	MLFMM(
 		const RCSExportConfig& cfg, int selectMatrixSolver,
 		const std::vector<std::vector<OCTree::Node*>>& octreeNodes,
 		const std::vector<std::vector<OCTree::nodePoint>>& octreeNodesDRvec_,
 		const std::vector<RWGBase>& rwgs, const int maxLevel_,
 		const gaussPoints& gausspoint, const double E0, const EMSource& wave,
-		const CalderonGeometry* cpData = nullptr);
+		const CalderonGeometry* cpData = nullptr, RunMode runMode = RunMode::Configured);
 
 	const std::vector<std::vector<OCTree::Node*>>& octreeNodes_;    // Octree节点索引
 	const std::vector<std::vector<OCTree::nodePoint>>& octreeNodesDRvec_; // 远亲节点的向量(2, 3, ...., maxLevel_ - 1, maxLevel_)
@@ -27,6 +31,7 @@ public:
 	const double E0;
 	const int integralEquType_;
 	const int matrixSolverType_;
+	const double cfieAlpha_;
 	std::vector<int> L_k1;
 	std::vector<int> L_k2;
 	int levelSpan;                                        // 级数跨度
@@ -70,11 +75,16 @@ public:
 
 	std::vector<std::complex<double>> Vm;                                       // 右边向量
 
+	Stats::Context statistics_{};
 	size_t computeMem();
-	void matrix_solver(int n, std::complex<double> x[], std::complex<double> rhs[], int itr_max, int mr, double tol_abs, double tol_rel);
+	void matrix_solver(int n, std::complex<double> x[], std::complex<double> rhs[],
+		int itr_max, int mr, double tol_abs, double tol_rel, bool requireConvergence = false, Stats::Context statistics = {});
 
 private:
 	std::optional<CalderonV1> calderon_;
+	std::optional<NearFieldILUT> nearIlut_;
+
+	void initNearILUT(const RCSExportConfig& cfg);
 	void initPECWorkspace();
 	void initDIEWorkspace();
 	void mlfmm_Dual_Pec_Efie(const RCSExportConfig& cfg);
@@ -84,4 +94,9 @@ private:
 	void mlfmm_Dual_Die_Pmchwt(const RCSExportConfig& cfg);
 	void mlfmm_Mono_Die_Pmchwt(const RCSExportConfig& cfg);
 };
+void runGeometryMLFMAMoving(const RCSExportConfig& cfg, int matrixSolver,
+	std::vector<Point>& points, std::vector<FaceElement>& faces, std::vector<RWGBase>& rwgs,
+	const gaussPoints& gausspoint, double E0, const EMSource& wave, bool bothPolarizations,
+	std::ostream* hOutput = nullptr, std::ostream* vOutput = nullptr);
+
 #endif // MLFMM_H

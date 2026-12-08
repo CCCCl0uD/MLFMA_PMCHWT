@@ -14,8 +14,19 @@ FMM::FMM(const RCSExportConfig& cfg, int selectMatrixSolver,
 	const std::vector<std::vector<OCTree::Node*>>& octreeNodes,
 	const std::vector<RWGBase>& rwgs, const int maxLevel_,
 	const gaussPoints& gausspoint, const double E0, const EMSource& wave)
-	: octreeNodes_(octreeNodes), rwgs(rwgs), maxLevel_(maxLevel_), gausspoint(gausspoint), E0(E0), wave(wave), integralEquType_(static_cast<int>(cfg.integralEqu)), matrixSolverType_(selectMatrixSolver)
+	: octreeNodes_(octreeNodes), rwgs(rwgs), maxLevel_(maxLevel_), gausspoint(gausspoint), E0(E0), wave(wave), integralEquType_(static_cast<int>(cfg.integralEqu)), matrixSolverType_(selectMatrixSolver), cfieAlpha_(cfg.cfieAlpha)
 {
+	statistics_ = cfg.statistics;
+	Stats::ScopeTimer pipelineTimer(statistics_);
+	if (auto* record = Stats::record(statistics_)) {
+		record->solverIsGmres = matrixSolverType_ == 0;
+		record->ilutEnabled = cfg.useNearILUT;
+	}
+	const auto sampleMemory = [&] {
+		if (statistics_.owner)
+			Stats::observeMemory(statistics_, Stats::MemoryKind::AlgorithmEstimate,
+				computeMem(), Stats::MemoryBasis::LegacyPartialStorage);
+	};
 	// Compute base data: k, top level theta, L, levelSpan
 	// Compute Vsmi/Vfmj matrices theta/phi angles and weights from maxLevel_ down to level 2
 	AlgoFMM::computeBase_FMM(octreeNodes_, wave, integralEquType_, maxLevel_, static_cast<int>(rwgs.size()), L_k1, L_k2, row, levelSpan,
@@ -25,21 +36,21 @@ FMM::FMM(const RCSExportConfig& cfg, int selectMatrixSolver,
 		AlgoFMM::computeFMMFarGroups(octreeNodes_[maxLevel_], farVec, node_far, node_far_id, node_farVec_id);
 
 		AlgoFMM::computeFMM_far(farVec, node_far, node_far_id, node_farVec_id,
-			TF_fmm, kp_lvl_k1, wave.k1(), L_k1);
+			TF_fmm, kp_lvl_k1, wave.k1(), L_k1, statistics_);
 
 		if (integralEquType_ == 0) {
 			// k1: Vsmi/Vfmj
 			ProcessFMM::computeVsmi_Vfmj_Efie(Vsmi, Vfmj, octreeNodes_[maxLevel_], kp_lvl_k1[0], wave,
-				row, gausspoint, alpha, 1);// Compute Vsmi and Vfmj (EFIE)
+				row, gausspoint, cfieAlpha_, true, statistics_);// Compute Vsmi and Vfmj (EFIE)
 
 			// PMCHWT: Z_near
 			Zmartix::computeZ_fmm_pec_efie(octreeNodes_[maxLevel_], rwgs, Z_near, Z_near_id, row, wave,
-				gausspoint, 1);
+				gausspoint, true, statistics_);
+			sampleMemory();
 
 			if (cfg.monoDual == MonoDual::Dual) {
 				fmm_Dual_Pec_Efie(cfg);
 			}
-
 			if (cfg.monoDual == MonoDual::Mono) {
 				fmm_Mono_Pec_Efie(cfg);
 			}
@@ -48,16 +59,16 @@ FMM::FMM(const RCSExportConfig& cfg, int selectMatrixSolver,
 		if (integralEquType_ == 1) {
 			// k1: Vsmi/Vfmj
 			ProcessFMM::computeVsmi_Vfmj_Cfie(Vsmi, Vfmj, octreeNodes_[maxLevel_], kp_lvl_k1[0], wave,
-				row, gausspoint, alpha, 1);
+				row, gausspoint, cfieAlpha_, true, statistics_);
 
 			// PMCHWT: Z_near
 			Zmartix::computeZ_fmm_pec_cfie(octreeNodes_[maxLevel_], rwgs, Z_near, Z_near_id, row, wave,
-				gausspoint, alpha, 1);
+				gausspoint, cfieAlpha_, true, statistics_);
+			sampleMemory();
 
 			if (cfg.monoDual == MonoDual::Dual) {
 				fmm_Dual_Pec_Cfie(cfg);
 			}
-
 			if (cfg.monoDual == MonoDual::Mono) {
 				fmm_Mono_Pec_Cfie(cfg);
 			}
@@ -68,25 +79,26 @@ FMM::FMM(const RCSExportConfig& cfg, int selectMatrixSolver,
 
 		// k1: TF_fmm1
 		AlgoFMM::computeFMM_far(farVec, node_far, node_far_id, node_farVec_id,
-			TF_fmm, kp_lvl_k1, wave.k1(), L_k1);
+			TF_fmm, kp_lvl_k1, wave.k1(), L_k1, statistics_);
 
 		// k2: TF_fmm2
 		AlgoFMM::computeFMM_far(farVec, node_far, node_far_id, node_farVec_id,
-			TF_fmm2, kp_lvl_k2, wave.k2(), L_k2);
+			TF_fmm2, kp_lvl_k2, wave.k2(), L_k2, statistics_);
 
 		// k1: Vsmi1/Vfmj1
 		ProcessFMM::computeVsmi_Vfmj_Die(Vsmi, Vfmj,
 			octreeNodes_[maxLevel_], kp_lvl_k1[0], wave.k1(),
-			row, gausspoint, alpha, 1);
+			row, gausspoint, cfieAlpha_, true, statistics_);
 
 		// k2: Vsmi2/Vfmj2
 		ProcessFMM::computeVsmi_Vfmj_Die(Vsmi2, Vfmj2,
 			octreeNodes_[maxLevel_], kp_lvl_k2[0], wave.k2(),
-			row, gausspoint, alpha, 1);
+			row, gausspoint, cfieAlpha_, true, statistics_);
 
 		// PMCHWT: Z_near
 		Zmartix::computeZ_fmm_die_pmchwt(octreeNodes_[maxLevel_], rwgs,
-			Z_near, Z_near_id, row, wave, gausspoint, 1);
+			Z_near, Z_near_id, row, wave, gausspoint, true, statistics_);
+		sampleMemory();
 
 		if (cfg.monoDual == MonoDual::Dual) {
 			fmm_Dual_Die_Pmchwt(cfg);
@@ -95,6 +107,7 @@ FMM::FMM(const RCSExportConfig& cfg, int selectMatrixSolver,
 			fmm_Mono_Die_Pmchwt(cfg);
 		}
 	}
+	sampleMemory();
 }
 
 size_t FMM::computeMem() {
@@ -113,7 +126,10 @@ size_t FMM::computeMem() {
 	return memBase + memVsmi + memZ + memTF + memSmBm;
 }
 
-void FMM::matrix_solver(int n, std::complex<double> x[], std::complex<double> rhs[], int itr_max, int mr, double tol_abs, double tol_rel) {
+void FMM::matrix_solver(int n, std::complex<double> x[], std::complex<double> rhs[], int itr_max, int mr, double tol_abs, double tol_rel, Stats::Context statistics) {
+	const auto context = statistics.owner ? statistics : statistics_;
+	auto* stats = Stats::record(context);
+	Stats::RhsTimer rhsTimer(context);
 	const int EquType_ = integralEquType_;
 	if (n != (EquType_ == 2 ? 2LL * row : row)) {
 		throw std::invalid_argument("FMM matrix_solver dimension does not match the equation");
@@ -407,7 +423,8 @@ void FMM::matrix_solver(int n, std::complex<double> x[], std::complex<double> rh
 	case 0:
 		std::cout << "Matrix solver: GMRES (FMM)\n";
 		converged = MGMRES::mgmres(
-			n, x, rhs, itr_max, mr, tol_abs, tol_rel, ax);
+			n, x, rhs, itr_max, mr, tol_abs, tol_rel, ax,
+			true, stats ? &stats->gmres : nullptr, !context.owner);
 		if (!converged) {
 			std::cerr << "GMRES did not converge (FMM).\n";
 		}
@@ -428,6 +445,7 @@ void FMM::matrix_solver(int n, std::complex<double> x[], std::complex<double> rh
 			"Invalid matrixSolverType_ in FMM "
 			"(must be 0 for GMRES or 1 for CGS)");
 	}
+	if (!converged) rhsTimer.fail();
 }
 
 void FMM::fmm_Dual_Pec_Efie(const RCSExportConfig& cfg)
@@ -454,7 +472,7 @@ void FMM::fmm_Dual_Pec_Cfie(const RCSExportConfig& cfg)
 {
 	auto computeV = [](FMM& solver, double kInc[3], double eInc[3], double hInc[3]) {
 		RHS::computeV_C(solver.rwgs, solver.gausspoint,
-			solver.wave.k1(), kInc, eInc, hInc, alpha, solver.Vm);
+			solver.wave.k1(), kInc, eInc, hInc, solver.cfieAlpha_, solver.Vm);
 		};
 	RCSUtils::computeDualStatic(*this, cfg, computeV);
 }
@@ -463,7 +481,7 @@ void FMM::fmm_Mono_Pec_Cfie(const RCSExportConfig& cfg)
 {
 	auto computeV = [this](FMM& solver, double kInc[3], double eInc[3], double hInc[3]) {
 		RHS::computeV_C(solver.rwgs, solver.gausspoint,
-			solver.wave.k1(), kInc, eInc, hInc, alpha, solver.Vm);
+			solver.wave.k1(), kInc, eInc, hInc, solver.cfieAlpha_, solver.Vm);
 		};
 	RCSUtils::computeMonoStatic(*this, cfg, computeV);
 }

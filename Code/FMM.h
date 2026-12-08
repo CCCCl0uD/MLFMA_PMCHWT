@@ -31,6 +31,7 @@ public:
 	const EMSource& wave;
 	const int integralEquType_;
 	const int matrixSolverType_;
+	const double cfieAlpha_;
 	int L_k1;                                                // 多极子模式数
 	int L_k2;
 	int levelSpan;                                        // 级数跨度
@@ -69,8 +70,9 @@ public:
 
 	std::vector<std::complex<double>> Vm;
 
+	Stats::Context statistics_{};
 	size_t computeMem();
-	void matrix_solver(int n, std::complex<double> x[], std::complex<double> rhs[], int itr_max, int mr, double tol_abs, double tol_rel);
+	void matrix_solver(int n, std::complex<double> x[], std::complex<double> rhs[], int itr_max, int mr, double tol_abs, double tol_rel, Stats::Context statistics = {});
 private:
 
 	void fmm_Dual_Pec_Efie(const RCSExportConfig& cfg);
