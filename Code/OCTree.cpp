@@ -7,12 +7,15 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 
-OCTree::OCTree(const std::vector<RWGBase>& rwgs, double wavelength, const std::string& nasPath)
+OCTree::OCTree(const std::vector<RWGBase>& rwgs, double wavelength, const std::string& nasPath,
+	Stats::Context statistics)
 	: nasPath(nasPath)
 {
+	Stats::ScopedStageTimer statisticsTimer(statistics, Stats::Stage::OctreeBuild);
 	computeBoundingBox(rwgs, wavelength);
 
 	buildLeafNodes(rwgs);
@@ -24,9 +27,35 @@ OCTree::OCTree(const std::vector<RWGBase>& rwgs, double wavelength, const std::s
 	buildNearNeighbors();
 
 	buildDistantRelatives();
+	statisticsTimer.stop();
+	if (statistics.owner) {
+		Stats::observeMemory(statistics, Stats::MemoryKind::OctreeStorageEstimate,
+			estimateStorageBytes(), Stats::MemoryBasis::TreeOwnedCapacityEstimate);
+	}
 
 	/*exportOctreeToFile();
 	exportNodeToFile();*/
+}
+
+std::uint64_t OCTree::estimateStorageBytes() const noexcept {
+	const auto capacityBytes = [](const auto& values) -> std::uint64_t {
+		using Value = typename std::decay_t<decltype(values)>::value_type;
+		return static_cast<std::uint64_t>(values.capacity()) * sizeof(Value);
+	};
+	const auto nodeBuffers = [&](const Node& node) {
+		return capacityBytes(node.rwgIndices) + capacityBytes(node.realSons)
+			+ capacityBytes(node.nearNeighbors) + capacityBytes(node.distantRelatives)
+			+ capacityBytes(node.dRVecId);
+	};
+	std::uint64_t bytes = sizeof(*this) + capacityBytes(nodePool_)
+		+ capacityBytes(octreeNodes_) + capacityBytes(octreeNodesDRvec_)
+		+ nodeBuffers(rootNode_);
+	for (const auto& owned : nodePool_) {
+		if (owned) bytes += sizeof(Node) + nodeBuffers(*owned);
+	}
+	for (const auto& level : octreeNodes_) bytes += capacityBytes(level);
+	for (const auto& level : octreeNodesDRvec_) bytes += capacityBytes(level);
+	return bytes;
 }
 
 // 导出远亲近邻信息

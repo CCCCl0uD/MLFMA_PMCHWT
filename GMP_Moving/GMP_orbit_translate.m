@@ -1,22 +1,29 @@
-% Generate moving_path.txt for FSB/HSB-MLFMA-Moving and ACA-RHS-MLFMA-Moving.
+% Generate a trajectory for geometry-based and RHS-equivalent Moving modes.
 % File format used by the C++ code:
 % time_s x y z qw qx qy qz
 %
-% The quaternion is body -> global. The moving algorithms then use the
-% equivalent monostatic direction transform, instead of transforming the
-% target impedance matrix.
+% The quaternion is body -> global.
 
 clear; clc;
 
 outFile = 'moving_path_QiuZhui_z.txt';
 
 % ---- User parameters ----
+geometryMoving = false;    % true selects the geometry-mode radial trajectory
 axisName = 'z';              % 'x', 'y', or 'z'
 omega = 10.0;                % rad/s
 dt = 0.05;                   % s
 timeLength = 36.0;           % s
 targetOriginGlobal0 = [0 0 0]; % initial rigid-body origin/centroid position
 velocityGlobal = [0 0 0];      % m/s, translational velocity in global frame
+
+if geometryMoving
+    outFile = fullfile(fileparts(mfilename('fullpath')), 'moving_path_geometry.txt');
+    omega = 0;
+    dt = 0.001;
+    timeLength = 2;
+    velocityGlobal = [-1 0 0];
+end
 
 % Reference locations of the four cone-spheres in the body frame.
 % These are not written into moving_path.txt; they are here for optional
@@ -50,7 +57,7 @@ fprintf(fid, '# Rigid body rotation about +%s axis, omega = %.12g rad/s, dt = %.
 fprintf(fid, '# Quaternion is body -> global. Target origin starts at (%.12g, %.12g, %.12g), velocity = (%.12g, %.12g, %.12g) m/s.\n', ...
     targetOriginGlobal0(1), targetOriginGlobal0(2), targetOriginGlobal0(3), ...
     velocityGlobal(1), velocityGlobal(2), velocityGlobal(3));
-fprintf(fid, '%.6f %.12f %.12f %.12f %.12f %.12f %.12f %.12f\n', data.');
+fprintf(fid, '%.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g\n', data.');
 fclose(fid);
 
 fprintf('Wrote %d states to %s\n', size(data, 1), outFile);

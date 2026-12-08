@@ -4,15 +4,42 @@
 #define GMRES_H
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <complex>
+#include <cstdint>
 #include <iomanip>
 #include <iostream>
+#include <locale>
 #include <sstream>
 #include <vector>
 #include "SolverVectorOps.h"
+#include "RunStatistics.h"
 
 namespace MGMRES {
+    using IterationTotals = Stats::GmresTotals;
+
+    inline void printIterationTiming(
+        int n, int mr, int iterations, int cycles, double seconds,
+        const char* status, bool verbose) noexcept
+    {
+        if (!verbose) return;
+        try {
+            std::ostringstream line;
+            line.imbue(std::locale::classic());
+            line << "GMRES timing: status=" << status
+                 << ", n=" << n << ", mr=" << mr
+                 << ", iterations=" << iterations
+                 << ", cycles=" << cycles
+                 << ", elapsed_s=" << std::fixed << std::setprecision(6)
+                 << seconds << '\n';
+            std::cout << line.str();
+        }
+        catch (...) {
+            // Timing output must not change the solver result or mask an exception.
+        }
+    }
+
 	inline std::string formatResidual7(double value)
 	{
 		std::ostringstream oss;
@@ -70,7 +97,10 @@ namespace MGMRES {
 	* @return        true 表示收敛，false 表示达到最大迭代次数
 	*/
 	template<typename AxFunc>
-	bool mgmres(int n, std::complex<double>* x, const std::complex<double>* rhs, int itr_max, int mr, double tol_abs, double tol_rel, AxFunc ax, bool verbose = true) {
+	bool mgmres(int n, std::complex<double>* x, const std::complex<double>* rhs, int itr_max, int mr, double tol_abs, double tol_rel, AxFunc ax, bool verbose = true, IterationTotals* totals = nullptr, bool emitTiming = true) {
+		if (totals) ++totals->calls;
+		bool iterationExceptionHandled = false;
+		try {
 		using Complex = std::complex<double>;
 		const double eps = 1e-16;
 
@@ -83,6 +113,25 @@ namespace MGMRES {
 
 		int total_iter = 0;
 		double error = 0.0;
+        using IterationClock = std::chrono::steady_clock;
+        IterationClock::time_point iterationStart{};
+        bool iterationStarted = false;
+        int timingCycles = 0;
+        const auto finish = [&](bool result, const char* status, bool exceptional = false) noexcept {
+            const double seconds = iterationStarted
+                ? std::chrono::duration<double>(IterationClock::now() - iterationStart).count()
+                : 0.0;
+            if (totals) {
+                totals->elapsedSeconds += seconds;
+                totals->iterations += static_cast<std::uint64_t>(total_iter);
+                totals->cycles += static_cast<std::uint64_t>(timingCycles);
+                ++totals->records;
+                if (exceptional) ++totals->exceptionCalls;
+                else if (!result) ++totals->notConvergedCalls;
+            }
+            if (emitTiming) printIterationTiming(n, mr, total_iter, timingCycles, seconds, status, verbose);
+            return result;
+        };
 
 		// 初始残差 r = rhs - A*x
 		ax(n, x, w.data());                 // w = A*x
@@ -92,10 +141,17 @@ namespace MGMRES {
 		if (bnorm < eps) bnorm = 1.0;
 
 		error = rnorm / bnorm;
-		if (error < tol_rel || error < tol_abs) return true;
+		if (error < tol_rel || error < tol_abs)
+			return finish(true, "initial_converged");
 
 		// 外层重启循环
+		try {
 		for (int restart_cycle = 1; restart_cycle <= itr_max; ++restart_cycle) {
+			if (!iterationStarted) {
+				iterationStart = IterationClock::now();
+				iterationStarted = true;
+			}
+			++timingCycles;
 			// Arnoldi 初始化
 			SolverVectorOps::for_each(n, [&](int i) { v[i] = r[i] / rnorm; });
 			std::fill(s.begin(), s.end(), Complex(0.0, 0.0));
@@ -151,7 +207,11 @@ namespace MGMRES {
 
 				error = std::abs(s[k + 1]) / bnorm;
 				if (verbose) {
-					std::cout << "Cycle " << restart_cycle << "." << k + 1 << " Res: " << formatResidual7(error) << "\n";
+					std::ostringstream cycleLabel;
+					cycleLabel.imbue(std::locale::classic());
+					cycleLabel << std::setw(4) << restart_cycle << '.'
+					    << std::setfill('0') << std::setw(2) << (k + 1);
+					std::cout << "Cycle" << cycleLabel.str() << " Res: " << formatResidual7(error) << "\n";
 				}
 				if (error < tol_rel || error < tol_abs) {
 					converged_inner = true;
@@ -196,11 +256,11 @@ namespace MGMRES {
 
 			if (error < tol_rel || error < tol_abs) {
 				if (verbose) std::cout << "GMRES converged! Final residual: " << formatResidual7(error) << "\n";
-				return true;
+				return finish(true, "converged");
 			}
 			if (total_iter >= itr_max) {
 				if (verbose) std::cout << "GMRES reached max iterations, final residual: " << formatResidual7(error) << "\n";
-				return false;
+				return finish(false, "not_converged");
 			}
 			//if (error > 100.0 * tol_rel && restart_cycle > 12) {
 			//	if (verbose) std::cout << "Warning: residual growing rapidly, algorithm may be unstable\n";
@@ -210,7 +270,18 @@ namespace MGMRES {
 			//	}
 			//}
 		}
-		return false;
+		return finish(false, "not_converged");
+		}
+		catch (...) {
+			iterationExceptionHandled = true;
+			(void)finish(false, "exception", true);
+			throw;
+		}
+		}
+		catch (...) {
+			if (totals && !iterationExceptionHandled) ++totals->initializationExceptionCalls;
+			throw;
+		}
 	}
 }
 

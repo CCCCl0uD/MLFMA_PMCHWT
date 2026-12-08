@@ -95,6 +95,9 @@
     <ClInclude Include="MLFMM.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="NearFieldILUT.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
     <ClInclude Include="MovingTarget.h">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -150,6 +153,9 @@
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="RunLogger.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="RunStatistics.h">
       <Filter>头文件</Filter>
     </ClInclude>
   </ItemGroup>

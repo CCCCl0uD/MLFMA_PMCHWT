@@ -4,8 +4,10 @@
 
 #include <chrono>
 #include <ctime>
+#include <filesystem>
 #include <iomanip>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 
 inline std::string getCurrentTimeString() {
@@ -19,11 +21,20 @@ inline std::string getCurrentTimeString() {
 }
 
 inline std::string getParentPath(const std::string& filePath) {
-	size_t pos = filePath.find_last_of("\\/");
-	if (pos != std::string::npos) {
-		return filePath.substr(0, pos);
-	}
-	return ".";
+	const auto parent = std::filesystem::path(filePath).parent_path();
+	return parent.empty() ? "." : parent.string();
+}
+
+inline std::filesystem::path resolveBatchInputPath(const std::filesystem::path& input,
+	const std::filesystem::path& configDirectory) {
+	if (input.empty()) throw std::invalid_argument("Input path must not be empty");
+	if (input.is_absolute()) return input;
+	if (input.has_root_path())
+		throw std::invalid_argument("Expected a complete absolute path or a configuration-relative path");
+	if (input.native().find_first_of(std::filesystem::path("*?").native()) !=
+		std::filesystem::path::string_type::npos)
+		throw std::invalid_argument("Relative input paths must not contain wildcards");
+	return configDirectory / input;
 }
 
 inline std::string getBaseName(const std::string& filePath) {

@@ -69,18 +69,20 @@
   <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
-  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup Label="UserMacros">
+    <EigenRoot Condition="'$(EigenRoot)'==''">D:\eigen-3.4.0</EigenRoot>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
-    <IncludePath>D:\boost_1_88_0;$(IncludePath)</IncludePath>
+    <IncludePath>$(EigenRoot);D:\boost_1_88_0;$(IncludePath)</IncludePath>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
-    <IncludePath>D:\boost_1_88_0;$(IncludePath)</IncludePath>
+    <IncludePath>$(EigenRoot);D:\boost_1_88_0;$(IncludePath)</IncludePath>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
-    <IncludePath>D:\boost_1_88_0;$(IncludePath)</IncludePath>
+    <IncludePath>$(EigenRoot);D:\boost_1_88_0;$(IncludePath)</IncludePath>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
-    <IncludePath>D:\boost_1_88_0;$(IncludePath)</IncludePath>
+    <IncludePath>$(EigenRoot);D:\boost_1_88_0;$(IncludePath)</IncludePath>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
@@ -89,7 +91,7 @@
       <PreprocessorDefinitions>WIN32;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <OpenMPSupport>true</OpenMPSupport>
-      <Optimization>MaxSpeed</Optimization>
+      <Optimization>Disabled</Optimization>
       <LanguageStandard>stdcpp17</LanguageStandard>
     </ClCompile>
     <Link>
@@ -123,7 +125,7 @@
       <PreprocessorDefinitions>_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <OpenMPSupport>true</OpenMPSupport>
-      <Optimization>MaxSpeed</Optimization>
+      <Optimization>Disabled</Optimization>
       <LanguageStandard>stdcpp17</LanguageStandard>
     </ClCompile>
     <Link>
@@ -181,6 +183,7 @@
     <ClInclude Include="GMRES.h" />
     <ClInclude Include="MFIE.h" />
     <ClInclude Include="MLFMM.h" />
+    <ClInclude Include="NearFieldILUT.h" />
     <ClInclude Include="MovingTarget.h" />
     <ClInclude Include="MoM.h" />
     <ClInclude Include="MyStruct.h" />
@@ -195,6 +198,7 @@
     <ClInclude Include="ProcessMLFMM.h" />
     <ClInclude Include="RCS.h" />
     <ClInclude Include="RunLogger.h" />
+    <ClInclude Include="RunStatistics.h" />
     <ClInclude Include="RWGGenerator.h" />
     <ClInclude Include="Vm.h" />
     <ClInclude Include="Zmartix.h" />

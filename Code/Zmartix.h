@@ -8,6 +8,7 @@
 #include "OCTree.h"
 #include "EMSource.h"
 #include "Operator.h"
+#include "RunStatistics.h"
 
 #include <complex>
 #include <vector>
@@ -35,12 +36,7 @@ namespace Zmartix {
 
 	template<typename T>
 	inline std::size_t estimateVector2DBytes(const std::vector<std::vector<T>>& values) {
-		std::size_t bytes = sizeof(values);
-		for (const auto& row : values) {
-			bytes += sizeof(row);
-			bytes += sizeof(T) * row.capacity();
-		}
-		return bytes;
+		return static_cast<std::size_t>(Stats::estimateMatrixStorageBytes(values));
 	}
 
 	inline double bytesToMiB(std::size_t bytes) {
@@ -65,8 +61,9 @@ namespace Zmartix {
 	inline void computeZ_pec_efie(const std::vector<RWGBase>& rwgs, const int row,
 		const EMSource& wave, const gaussPoints& gausspoint,
 		std::vector<std::vector<std::complex<double>>>& Z_mom,
-		bool showProgressBar = true)
+		bool showProgressBar = true, Stats::Context statistics = {})
 	{
+		Stats::ScopedStageTimer statisticsTimer(statistics, Stats::Stage::DenseAssembly);
 		auto t_start = std::chrono::high_resolution_clock::now();
 
 		// Initialize Z_mom
@@ -104,8 +101,14 @@ namespace Zmartix {
 				finishedRWG.fetch_add(1, std::memory_order_relaxed);
 			}
 		}
-		if (showProgressBar) {
-			progressThread.join();
+		statisticsTimer.stop();
+		if (progressThread.joinable()) progressThread.join();
+		if (showProgressBar && statistics.owner) std::cout << '\n';
+		if (statistics.owner) {
+			Stats::observeMemory(statistics, Stats::MemoryKind::DenseMatrixEstimate,
+				Stats::estimateMatrixStorageBytes(Z_mom), Stats::MemoryBasis::DenseCapacityEstimate);
+		}
+		if (showProgressBar && !statistics.owner) {
 			auto t_end = std::chrono::high_resolution_clock::now();
 			auto t_elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(t_end - t_start);
 			std::cout << "\nInfo: Z_mom (EFIE) done, elapsed: " << t_elapsed.count() / 1000.0
@@ -116,8 +119,9 @@ namespace Zmartix {
 	inline void computeZ_pec_mfie(const std::vector<RWGBase>& rwgs, const int row,
 		const EMSource& wave, const gaussPoints& gausspoint,
 		std::vector<std::vector<std::complex<double>>>& Z_mom,
-		bool showProgressBar = true)
+		bool showProgressBar = true, Stats::Context statistics = {})
 	{
+		Stats::ScopedStageTimer statisticsTimer(statistics, Stats::Stage::DenseAssembly);
 		auto t_start = std::chrono::high_resolution_clock::now();
 
 		// Initialize Z_mom
@@ -155,8 +159,14 @@ namespace Zmartix {
 				finishedRWG.fetch_add(1, std::memory_order_relaxed);
 			}
 		}
-		if (showProgressBar) {
-			progressThread.join();
+		statisticsTimer.stop();
+		if (progressThread.joinable()) progressThread.join();
+		if (showProgressBar && statistics.owner) std::cout << '\n';
+		if (statistics.owner) {
+			Stats::observeMemory(statistics, Stats::MemoryKind::DenseMatrixEstimate,
+				Stats::estimateMatrixStorageBytes(Z_mom), Stats::MemoryBasis::DenseCapacityEstimate);
+		}
+		if (showProgressBar && !statistics.owner) {
 			auto t_end = std::chrono::high_resolution_clock::now();
 			auto t_elapsed = std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start);
 			std::cout << "\nInfo: Z_mom (MFIE) done, elapsed: " << t_elapsed.count() / 1000.0
@@ -167,8 +177,9 @@ namespace Zmartix {
 	inline void computeZ_pec_cfie(const std::vector<RWGBase>& rwgs, const int row,
 		const EMSource& wave, const gaussPoints& gausspoint, const double alpha,
 		std::vector<std::vector<std::complex<double>>>& Z_mom,
-		bool showProgressBar = true)
+		bool showProgressBar = true, Stats::Context statistics = {})
 	{
+		Stats::ScopedStageTimer statisticsTimer(statistics, Stats::Stage::DenseAssembly);
 		auto t_start = std::chrono::high_resolution_clock::now();
 
 		Z_mom.resize(row);
@@ -206,8 +217,14 @@ namespace Zmartix {
 				finishedRWG.fetch_add(1, std::memory_order_relaxed);
 			}
 		}
-		if (showProgressBar) {
-			progressThread.join();
+		statisticsTimer.stop();
+		if (progressThread.joinable()) progressThread.join();
+		if (showProgressBar && statistics.owner) std::cout << '\n';
+		if (statistics.owner) {
+			Stats::observeMemory(statistics, Stats::MemoryKind::DenseMatrixEstimate,
+				Stats::estimateMatrixStorageBytes(Z_mom), Stats::MemoryBasis::DenseCapacityEstimate);
+		}
+		if (showProgressBar && !statistics.owner) {
 			auto t_end = std::chrono::high_resolution_clock::now();
 			auto t_elapsed = std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start);
 			std::cout << "\nInfo: Z_mom (CFIE) done, elapsed: " << t_elapsed.count() / 1000.0
@@ -221,8 +238,9 @@ namespace Zmartix {
 		std::vector<std::vector<std::complex<double>>>& Z_near,
 		std::vector<std::vector<int>>& Z_near_id,
 		const int row, const EMSource& wave,
-		const gaussPoints& gausspoint, bool showProgressBar = true)
+		const gaussPoints& gausspoint, bool showProgressBar = true, Stats::Context statistics = {})
 	{
+		Stats::ScopedStageTimer statisticsTimer(statistics, Stats::Stage::NearAssembly);
 		auto t_start = std::chrono::high_resolution_clock::now();
 
 		Z_near.resize(row);
@@ -298,8 +316,20 @@ namespace Zmartix {
 				}
 			}
 		}
-		if (showProgressBar) {
-			progressThread.join();
+		statisticsTimer.stop();
+		if (progressThread.joinable()) progressThread.join();
+		if (showProgressBar && statistics.owner) std::cout << '\n';
+		if (statistics.owner) {
+			const auto values = Stats::estimateMatrixStorageBytes(Z_near);
+			const auto ids = Stats::estimateMatrixStorageBytes(Z_near_id);
+			Stats::observeMemory(statistics, Stats::MemoryKind::NearValuesEstimate,
+				values, Stats::MemoryBasis::NearCapacityEstimate);
+			Stats::observeMemory(statistics, Stats::MemoryKind::NearIdsEstimate,
+				ids, Stats::MemoryBasis::NearCapacityEstimate);
+			Stats::observeMemory(statistics, Stats::MemoryKind::NearTotalEstimate,
+				values + ids, Stats::MemoryBasis::NearCapacityEstimate);
+		}
+		if (showProgressBar && !statistics.owner) {
 			auto t_end = std::chrono::high_resolution_clock::now();
 			auto t_elapsed = std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start);
 			std::cout << "\nInfo: Z_near (EFIE) done, elapsed: " << t_elapsed.count() / 1000.0
@@ -314,8 +344,9 @@ namespace Zmartix {
 		std::vector<std::vector<std::complex<double>>>& Z_near,
 		std::vector<std::vector<int>>& Z_near_id,
 		const int row, const EMSource& wave, const gaussPoints& gausspoint,
-		bool showProgressBar = true)
+		bool showProgressBar = true, Stats::Context statistics = {})
 	{
+		Stats::ScopedStageTimer statisticsTimer(statistics, Stats::Stage::NearAssembly);
 		auto t_start = std::chrono::high_resolution_clock::now();
 
 		Z_near.resize(row);
@@ -391,8 +422,20 @@ namespace Zmartix {
 				}
 			}
 		}
-		if (showProgressBar) {
-			progressThread.join();
+		statisticsTimer.stop();
+		if (progressThread.joinable()) progressThread.join();
+		if (showProgressBar && statistics.owner) std::cout << '\n';
+		if (statistics.owner) {
+			const auto values = Stats::estimateMatrixStorageBytes(Z_near);
+			const auto ids = Stats::estimateMatrixStorageBytes(Z_near_id);
+			Stats::observeMemory(statistics, Stats::MemoryKind::NearValuesEstimate,
+				values, Stats::MemoryBasis::NearCapacityEstimate);
+			Stats::observeMemory(statistics, Stats::MemoryKind::NearIdsEstimate,
+				ids, Stats::MemoryBasis::NearCapacityEstimate);
+			Stats::observeMemory(statistics, Stats::MemoryKind::NearTotalEstimate,
+				values + ids, Stats::MemoryBasis::NearCapacityEstimate);
+		}
+		if (showProgressBar && !statistics.owner) {
 			auto t_end = std::chrono::high_resolution_clock::now();
 			auto t_elapsed = std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start);
 			std::cout << "\nInfo: Z_near (MFIE) done, elapsed: " << t_elapsed.count() / 1000.0
@@ -407,8 +450,9 @@ namespace Zmartix {
 		std::vector<std::vector<std::complex<double>>>& Z_near,
 		std::vector<std::vector<int>>& Z_near_id,
 		const int row, const EMSource& wave, const gaussPoints& gausspoint,
-		const double alpha, bool showProgressBar = true)
+		const double alpha, bool showProgressBar = true, Stats::Context statistics = {})
 	{
+		Stats::ScopedStageTimer statisticsTimer(statistics, Stats::Stage::NearAssembly);
 		auto t_start = std::chrono::high_resolution_clock::now();
 
 		Z_near.resize(row);
@@ -487,8 +531,20 @@ namespace Zmartix {
 				}
 			}
 		}
-		if (showProgressBar) {
-			progressThread.join();
+		statisticsTimer.stop();
+		if (progressThread.joinable()) progressThread.join();
+		if (showProgressBar && statistics.owner) std::cout << '\n';
+		if (statistics.owner) {
+			const auto values = Stats::estimateMatrixStorageBytes(Z_near);
+			const auto ids = Stats::estimateMatrixStorageBytes(Z_near_id);
+			Stats::observeMemory(statistics, Stats::MemoryKind::NearValuesEstimate,
+				values, Stats::MemoryBasis::NearCapacityEstimate);
+			Stats::observeMemory(statistics, Stats::MemoryKind::NearIdsEstimate,
+				ids, Stats::MemoryBasis::NearCapacityEstimate);
+			Stats::observeMemory(statistics, Stats::MemoryKind::NearTotalEstimate,
+				values + ids, Stats::MemoryBasis::NearCapacityEstimate);
+		}
+		if (showProgressBar && !statistics.owner) {
 			auto t_end = std::chrono::high_resolution_clock::now();
 			auto t_elapsed = std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start);
 			std::cout << "\nInfo: Z_near (CFIE) done, elapsed: " << t_elapsed.count() / 1000.0
@@ -501,8 +557,9 @@ namespace Zmartix {
 		const std::vector<RWGBase>& rwgs,
 		const int row, const EMSource& wave, const gaussPoints& gausspoint,
 		std::vector<std::vector<std::complex<double>>>& Z_mom,
-		bool showProgressBar = true)
+		bool showProgressBar = true, Stats::Context statistics = {})
 	{
+		Stats::ScopedStageTimer statisticsTimer(statistics, Stats::Stage::DenseAssembly);
 		auto t_start = std::chrono::high_resolution_clock::now();
 
 		const int N = row;
@@ -561,8 +618,14 @@ namespace Zmartix {
 				finishedRWG.fetch_add(1, std::memory_order_relaxed);
 			}
 		}
-		if (showProgressBar) {
-			progressThread.join();
+		statisticsTimer.stop();
+		if (progressThread.joinable()) progressThread.join();
+		if (showProgressBar && statistics.owner) std::cout << '\n';
+		if (statistics.owner) {
+			Stats::observeMemory(statistics, Stats::MemoryKind::DenseMatrixEstimate,
+				Stats::estimateMatrixStorageBytes(Z_mom), Stats::MemoryBasis::DenseCapacityEstimate);
+		}
+		if (showProgressBar && !statistics.owner) {
 			auto t_end = std::chrono::high_resolution_clock::now();
 			auto t_elapsed = std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start);
 			std::cout << "\nInfo: Z_mom (PMCHWT) done, elapsed: " << t_elapsed.count() / 1000.0
@@ -576,8 +639,9 @@ namespace Zmartix {
 		const std::vector<RWGBase>& rwgs,
 		std::vector<std::vector<std::complex<double>>>& Z_near,
 		std::vector<std::vector<int>>& Z_near_id, const int row,
-		const EMSource& wave, const gaussPoints& gausspoint, bool showProgressBar = true)
+		const EMSource& wave, const gaussPoints& gausspoint, bool showProgressBar = true, Stats::Context statistics = {})
 	{
+		Stats::ScopedStageTimer statisticsTimer(statistics, Stats::Stage::NearAssembly);
 		auto t_start = std::chrono::high_resolution_clock::now();
 
 		const int N2 = 2 * row;
@@ -666,8 +730,20 @@ namespace Zmartix {
 				}
 			}
 		}
-		if (showProgressBar) {
-			progressThread.join();
+		statisticsTimer.stop();
+		if (progressThread.joinable()) progressThread.join();
+		if (showProgressBar && statistics.owner) std::cout << '\n';
+		if (statistics.owner) {
+			const auto values = Stats::estimateMatrixStorageBytes(Z_near);
+			const auto ids = Stats::estimateMatrixStorageBytes(Z_near_id);
+			Stats::observeMemory(statistics, Stats::MemoryKind::NearValuesEstimate,
+				values, Stats::MemoryBasis::NearCapacityEstimate);
+			Stats::observeMemory(statistics, Stats::MemoryKind::NearIdsEstimate,
+				ids, Stats::MemoryBasis::NearCapacityEstimate);
+			Stats::observeMemory(statistics, Stats::MemoryKind::NearTotalEstimate,
+				values + ids, Stats::MemoryBasis::NearCapacityEstimate);
+		}
+		if (showProgressBar && !statistics.owner) {
 			auto t_end = std::chrono::high_resolution_clock::now();
 			auto t_elapsed = std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start);
 			std::cout << "\nInfo: Z_near (PMCHWT) done, elapsed: " << t_elapsed.count() / 1000.0

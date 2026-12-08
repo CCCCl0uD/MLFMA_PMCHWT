@@ -101,7 +101,7 @@ fprintf(fid, '# Spin: axis = +%s, omega = %.12g rad/s, frame = %s.\n', ...
     upper(spinAxisName), spinOmega, spinAxisFrame);
 fprintf(fid, '# Quaternion is body -> global. dt = %.12g s, duration = %.12g s.\n', ...
     dt, timeLength);
-fprintf(fid, '%.6f %.12f %.12f %.12f %.12f %.12f %.12f %.12f\n', data.');
+fprintf(fid, '%.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g\n', data.');
 fclose(fid);
 
 fprintf('Wrote %d states to %s\n', size(data, 1), outFile);
